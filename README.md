@@ -178,13 +178,15 @@ Public operations (Python dictionaries are JSON-compatible):
 | `create_watch(data)` | Validated watch object from the input tables → persisted watch record. |
 | `poll()` | No arguments; ordinary-code inventory polling → count of newly detected offers. |
 | `deliver(message_id)` | Existing queued message ID string → SMTP submission (or explicitly simulated transport in software tests). State changes only after transport outcome; uncertain submission is not blindly retried. |
-| `reply(conversation_id, text, ...)` | Existing thread ID and decoded email body (nonempty, bounded text), with inbound routing metadata → persisted raw message and durable agent event. No caller-supplied parsed consent or client edits. See the method docstring for metadata fields and limits. |
+| `reply(conversation_id, text, *, sender=None, email_message_id=None, source_id=None, transport="simulated", in_reply_to=None, references=None, booking_eligible=True, conn=None)` | Existing thread ID (1–128 characters), nonempty decoded email body (≤100000 characters), and optional transport provenance → persisted uninterpreted message and durable event. Quoted history/signatures stay in the body. No caller-supplied consent or client edits. Metadata constraints are below. |
 | `receive_emails()` | Poll the configured transport; validate thread/sender and deduplicate before creating a reply event. |
 | `resume(conversation_id)` | Existing recoverable thread ID → new durable episode event. |
 | `snapshot()` / `reset()` | Inspect all application/provider state / clear the environment. Stop worker before reset. |
 | `Worker(service, model=None, tool_budget=8)` | `tick()` polls and processes one job; `run(poll_interval=2)` loops; CLI accepts 0.05–60 seconds. Model `None` gives explicit waiting state. Budget is a positive integer; CLI supports 1–100. |
 | `Agent(store, provider, model, tool_budget=8).run(conversation_id, event_id)` | Processes an existing reply event for the selected thread and persists episode outcome. |
 | `run_evals(split='dev', scripted=False, model_name=None, tool_budget=8, output=None)` | Fresh environment per case; returns and optionally saves a JSON report. |
+
+`reply` is the ingestion operation used by `receive_emails`; real mailbox ingestion verifies routing before calling it. `sender` is an email string matching the conversation recipient (defaults to that recipient for internal fixtures). `email_message_id` and `source_id` are optional nonempty single-line strings limited to 512 and 200 characters. `in_reply_to` and `references` are optional lists of at most 200 header Message-ID strings, each nonempty, single-line and ≤512 characters. `transport` is `real` or `simulated` (the latter is the internal software-test default). `booking_eligible` is a Boolean recording trusted thread correlation, not semantic consent. `conn` is an optional existing Store transaction connection for atomic ingestion. Text validation rejects invalid Unicode/control characters; surrounding whitespace is trimmed, while quoted content is retained. Unknown/deleted conversations, mismatched senders and replies before any notification is sent/delivered are rejected.
 
 Exactly three tools are exposed to the model:
 

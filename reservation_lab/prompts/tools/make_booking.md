@@ -23,13 +23,15 @@ An object with `status`, `reason_code` and relevant structured details. Details 
 | Status | Meaning and action |
 | --- | --- |
 | `confirmed` | Provider returned authoritative confirmation, with `booking_id` when supplied. Application records it and sends the outcome notice. Stop; never submit again. |
-| `needs_information` | Missing requirements or application authorization/validation. Use returned `missing_fields`, never invented requirements. A submitted provider outcome ends waiting for information; pre-submission guard results such as `authorization_required` or `fresh_lookup_required` can require clarification or a fresh lookup. |
+| `needs_information` | Missing requirements or application authorization/validation. Use returned `missing_fields`, never invented requirements. A submitted provider outcome ends waiting for information; pre-submission guard results such as `authorization_evidence_invalid` or `fresh_lookup_required` can require clarification or a fresh lookup. |
 | `unavailable` | Removed, expired or disappeared before submission. Application sends the result notice and stops. |
 | `payment_failed` | Supplied synthetic reference declined. Application reports failure and stops; await customer correction. |
 | `failed` | Known unsuccessful technical, validation or compatibility outcome. Application records it and stops. A `retryable` hint is not permission for blind resubmission. |
 | `outcome_unknown` | Submission may have succeeded but confirmation is unavailable. Application reports uncertainty and stops. Never retry or claim either confirmed success or definite failure. Reconciliation is required. |
 
-Reason codes include `booking_confirmed`, `required_information_missing`, `synthetic_payment_declined`, `technical_error_known_unsuccessful`, `booking_response_lost`, `submission_response_unavailable`, `invalid_provider_response`, `existing_attempt`, `authorization_required` and `fresh_lookup_required`. Respect the actual returned code/details. An existing confirmed, submitted or uncertain attempt blocks a new local submission, including another offer for the same watch.
+Before submission, `authorization_evidence_invalid` means the evidence does not match the latest eligible inbound message, its actual body quote or the current client version. Use the whole current email context; ask for clarification rather than manufacture evidence. Separately, `fresh_lookup_required` means the current persisted client version has not been freshly validated in this episode; perform the appropriate lookup before considering submission. Neither guard result confirms a provider attempt.
+
+Reason codes include `booking_confirmed`, `required_information_missing`, `synthetic_payment_declined`, `technical_error_known_unsuccessful`, `booking_response_lost`, `submission_response_unavailable`, `invalid_provider_response`, `existing_attempt`, `authorization_evidence_invalid` and `fresh_lookup_required`. Respect the actual returned code/details. An existing confirmed, submitted or uncertain attempt blocks a new local submission, including another offer for the same watch.
 
 ## Few-shot examples
 

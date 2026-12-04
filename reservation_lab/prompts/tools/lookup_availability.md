@@ -32,6 +32,8 @@ Text is stripped and bounded; invalid Unicode and ASCII controls other than line
 - `constraints`: object with relevant `max_group_size`, `vehicle_types`, `max_vehicle_length`, UTC epoch `expires_at`; possibly empty for an unknown offer.
 - `client_version`: persisted integer version validated by this lookup. Use this exact version as booking evidence if proceeding.
 
+`read_only_reply` is a pre-lookup guard failure (`status: "failed"`) when a read-only follow-up tries to change client facts. Do not retry the edit or resubmit an existing confirmed/submitted/uncertain booking. Answer using known outcomes through `contact_user`.
+
 Changed facts increment the client version and require fresh validation. Neither a successful lookup nor a client update grants permission. A current email can explicitly authorize its changed details; the email workflow explains how to supply evidence. Stop or seek information if availability, compatibility, completeness or permission is insufficient.
 
 ## Few-shot examples

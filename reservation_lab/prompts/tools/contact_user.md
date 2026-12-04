@@ -10,7 +10,7 @@ Ask only for vendor-returned missing fields or a necessary clarification. Use kn
 
 ## Outputs
 
-`status: "queued"`, `conversation_id` (string), `reason_code: "message_queued"`. The outgoing message, terminal episode state and tool evidence commit together. Queued is not SMTP acceptance or inbox delivery. The worker delivers separately; do not claim delivery from this result. This call ends the episode. A later customer reply creates a new bounded episode with persisted facts.
+`status: "queued"`, `conversation_id` (string), `reason_code: "message_queued"`. The outgoing message, terminal episode state and tool evidence commit together. Application state becomes `waiting_for_user` for a general question or pause, `waiting_information` when the latest lookup reports missing fields, `incompatible` for an incompatible lookup, or `unavailable` for an unavailable lookup. These labels do not parse the meaning of your email. Follow-ups preserve a known confirmed or uncertain booking state (or `closed_other_offer` when another offer holds the watch booking); they do not reopen submission. Queued is not SMTP acceptance or inbox delivery. The worker delivers separately; do not claim delivery from this result. This call ends the episode. A later customer reply creates a new bounded episode with persisted facts.
 
 ## Few-shot examples
 
