@@ -455,7 +455,8 @@ class NetworkBoundaryTests(unittest.TestCase):
         from email.message import EmailMessage
         incoming=EmailMessage(); incoming['From']='rwen6228@gmail.com'; incoming['To']='yoinker.reservations@gmail.com'
         incoming['Message-ID']='<reply@gmail.com>'; incoming['In-Reply-To']='<out@reservation-lab.local>'
-        incoming['References']='<older@reservation-lab.local>'
+        thread_refs=['<older@reservation-lab.local>']+[f'<prior-{index}@reservation-lab.local>' for index in range(101)]
+        incoming['References']=' '.join(thread_refs)
         incoming.set_content('AUTHORIZE offer-id\nPlease book.')
         raw=incoming.as_bytes()
         unrelated=b'From: other@example.test\r\nMessage-ID: <unrelated>\r\n\r\n'
@@ -482,7 +483,7 @@ class NetworkBoundaryTests(unittest.TestCase):
             self.assertEqual(related['source_id'],'42:2')
             self.assertEqual(related['sender'],'rwen6228@gmail.com')
             self.assertEqual(related['in_reply_to'],['<out@reservation-lab.local>'])
-            self.assertEqual(related['references'],['<older@reservation-lab.local>'])
+            self.assertEqual(related['references'],thread_refs)
             full=[c for c in imap.uid.call_args_list if c.args[0]=='fetch' and c.args[-1]=='(BODY.PEEK[]<0.262145>)']
             self.assertEqual(len(full),1)
             self.assertTrue(imap.select.call_args.kwargs['readonly'])

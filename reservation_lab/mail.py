@@ -268,7 +268,7 @@ class SMTPIMAPTransport:
     @staticmethod
     def _refs(message, field='References'):
         values=' '.join(str(value) for value in message.get_all(field,[]))
-        return list(dict.fromkeys(re.findall(r'<[^<>\s]{1,500}>',values)))[-100:]
+        return list(dict.fromkeys(re.findall(r'<[^<>\s]{1,500}>',values)))
 
     def receive(self,cursor=None,known_message_ids=None):
         """Return incoming app replies and opaque ignored-UID metadata.
