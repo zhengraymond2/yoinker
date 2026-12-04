@@ -5,17 +5,14 @@ current-client validation, explicit authorization, budgets and durable submissio
 """
 from __future__ import annotations
 
-from importlib.resources import files
 import json
 import os
 import time
 
 from .domain import clean_text, validate_client
 from .service import Service, new_id
+from .prompting import DIRECTIVE, PROMPT_VERSION
 
-
-PROMPT_VERSION = 'reservation-agent-v3-tool-contract'
-DIRECTIVE = files('reservation_lab').joinpath('prompts/reservation_agent.md').read_text(encoding='utf-8')
 
 CLIENT_PROPERTIES = {
     'name': {'type':['string','null']}, 'email': {'type':['string','null']},

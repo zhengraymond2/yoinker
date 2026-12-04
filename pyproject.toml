@@ -9,9 +9,6 @@ description = "A local, event-driven reservation-agent learning lab with simulat
 requires-python = ">=3.11"
 dependencies = []
 
-[project.optional-dependencies]
-model = ["openai>=2.0,<3"]
-
 [project.scripts]
 reservation-lab = "reservation_lab.__main__:main"
 
@@ -19,4 +16,4 @@ reservation-lab = "reservation_lab.__main__:main"
 packages = ["reservation_lab"]
 
 [tool.setuptools.package-data]
-reservation_lab = ["eval_cases/*.json", "static/*.js", "prompts/*.md"]
+reservation_lab = ["eval_cases/*.json", "static/*.js", "prompts/*.md", "prompts/tools/*.md"]
