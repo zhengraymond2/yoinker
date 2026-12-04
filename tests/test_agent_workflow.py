@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from reservation_lab.agent import Agent
+from reservation_lab.agent import Agent, TOOL_SCHEMAS
 from reservation_lab.scripted import ScriptedModel
 from reservation_lab.mail import SimulatedMailTransport
 from reservation_lab.service import Service
@@ -29,6 +29,7 @@ class AgentWorkflowTests(unittest.TestCase):
     def test_opening_detection_queues_agent_work_not_an_application_email(self):
         event=self.event()
         self.assertEqual(self.store.list('messages'),[])
+        self.assertEqual(self.conversation['state'],'queued')
         self.assertEqual(event['payload']['trigger'],'opening_detected')
 
     def test_no_model_and_exhaustion_do_not_generate_customer_fallbacks(self):
@@ -113,6 +114,15 @@ class AgentWorkflowTests(unittest.TestCase):
         self.assertEqual(result['state'],'budget_exhausted')
         self.assertEqual(self.store.list('traces')[0]['result']['reason_code'],'outcome_not_supported')
         self.assertEqual(self.store.list('messages'),[])
+
+    def test_booking_schema_explains_exact_evidence_and_fresh_client_version(self):
+        booking=next(tool for tool in TOOL_SCHEMAS if tool['name']=='make_booking')
+        evidence=booking['parameters']['properties']['authorization']['properties']
+        self.assertIn('latest_email.id',evidence['message_id'].get('description',''))
+        self.assertIn('lookup_availability',evidence['client_version'].get('description',''))
+        self.assertIn('exact',evidence['quote'].get('description',''))
+        self.assertIn('latest_email.body',evidence['quote'].get('description',''))
+        self.assertIn('conditions',evidence['quote'].get('description',''))
 
 
 if __name__=='__main__':unittest.main()
