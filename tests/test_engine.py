@@ -128,7 +128,11 @@ class EngineTests(unittest.TestCase):
         self.run_event(self.reply())
         self.delivered()
         event=self.service.reply(second['id'],'book this also',authorize=True,offer_id=other['id'])
-        self.assertEqual(Agent(self.store,self.provider,ScriptedModel()).run(second['id'],event['id'])['state'],'confirmed')
+        episode=Agent(self.store,self.provider,ScriptedModel()).run(second['id'],event['id'])
+        self.assertEqual(episode['state'],'closed_other_offer')
+        self.assertEqual(episode['related_booking']['offer_id'],self.offer['id'])
+        self.assertEqual(self.store.get('conversations',second['id'])['state'],'closed_other_offer')
+        self.assertEqual(self.store.get('watches',self.watch['id'])['state'],'confirmed')
         self.assertEqual(len(self.provider.bookings()),1)
         self.assertEqual(len(self.store.list('attempts')),1)
 
@@ -256,3 +260,72 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.run_event(event)['state'],'confirmed')
         self.assertEqual(len(self.provider.bookings()),1)
         self.assertEqual(len(self.store.list('attempts')),1)
+
+    def test_tool_free_claim_is_saved_but_not_emailed(self):
+        class ClaimingModel:
+            def respond(self,*args): return {'calls':[],'text':'CONFIRMED invented booking XYZ123'}
+        episode=self.run_event(self.reply(),model=ClaimingModel())
+        self.assertEqual(episode['state'],'stopped')
+        self.assertEqual(episode['history'][0]['text'],'CONFIRMED invented booking XYZ123')
+        self.assertFalse(any('XYZ123' in m['body'] for m in self.store.list('messages')))
+        self.assertEqual(self.provider.bookings(),[])
+        self.assertEqual(self.store.list('attempts'),[])
+
+    def test_public_watch_preferences_are_in_runtime_context(self):
+        watch=self.store.get('watches',self.watch['id'])
+        watch['preferences']='Need wheelchair access; ask if access is unknown.'
+        self.store.put('watches',watch)
+        class PreferenceModel:
+            def respond(self,context,history,tools):
+                return {'calls':[{'id':'preference-question','name':'contact_user','arguments':{'message':context['watch']['preferences']}}]}
+        episode=self.run_event(self.reply(),model=PreferenceModel())
+        self.assertEqual(episode['state'],'waiting_information')
+        self.assertTrue(any('wheelchair access' in m['body'] for m in self.store.list('messages') if m['status']=='queued'))
+        self.assertEqual(self.provider.bookings(),[])
+
+    def test_readonly_reply_during_submission_stays_readonly_after_failure(self):
+        event=self.reply()
+        watch=self.store.get('watches',self.watch['id']); watch['state']='booking'; self.store.put('watches',watch)
+        readonly=self.service.reply(self.conversation['id'],'Change group to ten',{'group_size':10},authorize=True,offer_id=self.offer['id'])
+        self.assertTrue(readonly['payload']['read_only'])
+        watch['state']='active'; self.store.put('watches',watch)
+        self.store.put('attempts',{'id':'known-failure','conversation_id':self.conversation['id'],'watch_id':self.watch['id'],'offer_id':self.offer['id'],'client_version':1,'status':'failed','result':{'status':'failed','reason_code':'technical_error'}})
+        class NeverModel:
+            def respond(self,*args): raise AssertionError('Read-only reply must not invoke model')
+        episode=self.run_event(readonly,model=NeverModel())
+        self.assertEqual(episode['state'],'read_only_followup')
+        self.assertEqual(self.store.get('clients',self.watch['client_id'])['details']['group_size'],2)
+        self.assertEqual(episode['tool_calls'],0)
+        self.assertEqual(self.provider.bookings(),[])
+
+    def test_contact_crash_preserves_completed_trace_and_history(self):
+        self.delivered()
+        event=self.service.reply(self.conversation['id'],'book it')
+        class CrashingAfterContact(Agent):
+            def _tool(self,*args,**kwargs):
+                result=super()._tool(*args,**kwargs)
+                if args[0]=='contact_user': raise KeyboardInterrupt('simulated crash after contact commit')
+                return result
+        with self.assertRaises(KeyboardInterrupt):
+            CrashingAfterContact(self.store,self.provider,ScriptedModel()).run(self.conversation['id'],event['id'])
+        episode=self.run_event(event)
+        self.assertEqual(episode['state'],'authorization_required')
+        self.assertIn('ended_at',episode)
+        contact=next(t for t in self.store.list('traces') if t['name']=='contact_user')
+        self.assertEqual(contact['result']['status'],'queued')
+        self.assertTrue(any(h.get('type')=='tool' and h.get('name')=='contact_user' and h['result']['status']=='queued' for h in episode['history']))
+        self.assertEqual(len([m for m in self.store.list('messages') if m['status']=='queued']),1)
+
+    def test_uncertain_sibling_offer_is_closed_without_misattribution(self):
+        other=self.provider.expose(dict(location='Lake',start_date='2035-07-01',end_date='2035-07-03',max_group_size=6,vehicle_types=['car'],scenario='success',required_fields=['name'],expires_at=self.clock()+1000))
+        self.service.poll(); self.delivered()
+        second=next(c for c in self.store.list('conversations') if c['offer_id']==other['id'])
+        self.store.put('attempts',{'id':'other-uncertain','conversation_id':self.conversation['id'],'watch_id':self.watch['id'],'offer_id':self.offer['id'],'client_version':1,'status':'submitted'})
+        event=self.service.reply(second['id'],'what happened?',authorize=False)
+        episode=Agent(self.store,self.provider,ScriptedModel()).run(second['id'],event['id'])
+        self.assertEqual(episode['state'],'closed_other_offer')
+        self.assertEqual(episode['related_booking']['offer_id'],self.offer['id'])
+        self.assertEqual(episode['related_booking']['status'],'outcome_unknown')
+        self.assertEqual(self.store.get('watches',self.watch['id'])['state'],'outcome_unknown')
+        self.assertEqual(self.provider.bookings(),[])
+        self.assertEqual(episode['tool_calls'],0)
