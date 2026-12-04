@@ -226,6 +226,10 @@ class MailTests(unittest.TestCase):
         self.assertEqual(status['configured_mode'],'real')
         self.assertEqual(status['daemon_mode'],'simulated')
         self.assertTrue(status['daemon_fresh'])
+        self.assertEqual(status['daemon_model_kind'],'unconfigured')
+        from reservation_lab.agent import ScriptedModel
+        Worker(self.service,model=ScriptedModel())
+        self.assertEqual(self.service.snapshot()['mail']['daemon_model_kind'],'scripted_offline')
         self.store.clock=lambda:2000
         self.assertFalse(self.service.snapshot()['mail']['daemon_fresh'])
 

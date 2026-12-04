@@ -391,7 +391,7 @@ class Service:
         result = {table:self.store.list(table) for table in TABLES}
         runtime=self.store.get('app_meta','daemon_runtime') or {}
         mail=dict(self.mail_status,configured_mode=self.mail_status['mode'],daemon_mode=runtime.get('mail_mode'),
-            daemon_last_seen=runtime.get('last_seen'),daemon_reason=runtime.get('mail_reason'),
+            daemon_last_seen=runtime.get('last_seen'),daemon_reason=runtime.get('mail_reason'),daemon_model_kind=runtime.get('model_kind'),
             daemon_fresh=runtime.get('last_seen') is not None and 0<=self.store.clock()-runtime['last_seen']<=600)
         result.update(jobs=self.store.jobs(), events=self.store.events(), daemon_logs=self.store.logs(), mail=mail,
                       inventory=self.provider.inventory() if callable(getattr(self.provider,'inventory',None)) else [],

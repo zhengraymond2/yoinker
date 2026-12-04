@@ -20,13 +20,13 @@ class Worker:
         self.service, self.model, self.tool_budget = service, model, tool_budget
         self._next_mail_poll=0
         self._heartbeat()
-        service.store.log('worker_started','Reservation daemon started',{'mail_mode':service.mail_status['mode'],'model_configured':model is not None})
+        service.store.log('worker_started','Reservation daemon started',{'mail_mode':service.mail_status['mode'],'model_kind':getattr(model,'configuration',{}).get('kind','unconfigured' if model is None else 'custom_model')})
         if not service.mail_status['configured']:
             service.store.log('mail_unconfigured','Email credentials missing; messages remain queued',key='mail-unconfigured')
 
     def _heartbeat(self):
         self.service.store.put('app_meta',{'id':'daemon_runtime','mail_mode':self.service.mail_status['mode'],
-            'mail_reason':self.service.mail_status['reason'],'last_seen':self.service.store.clock()})
+            'mail_reason':self.service.mail_status['reason'],'model_kind':getattr(self.model,'configuration',{}).get('kind','unconfigured' if self.model is None else 'custom_model'),'last_seen':self.service.store.clock()})
 
     def tick(self) -> bool:
         """Poll active watches then process one leased job; return whether work ran.
