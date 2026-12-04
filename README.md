@@ -34,22 +34,26 @@ python -m reservation_lab --db lab.sqlite worker
 
 The CLI loads `.env`; explicitly exported environment variables take precedence. `init --demo` requires an empty environment; omit it if using an existing database. Opening an existing database preserves watches, messages and attempts. The exact legacy demo recipient `sam@example.test` is migrated to `rwen6228@gmail.com`; historical simulated mail is never presented as real delivery.
 
-Open [Home](http://127.0.0.1:8000/home) to register a watch, [Activity](http://127.0.0.1:8000/log) to inspect the daemon, and [Admin](http://127.0.0.1:8000/admin/watches) to create/list/remove fake openings or list/delete watches. `/` redirects to `/home`. The home page contains registration and watch status, without an inbox or provider controls. Navigation is Home / Activity / Admin, with administration consolidated at `/admin/watches`. Email replies belong in your normal mail client. The daemon log updates in place every second, preserving expanded event details; manual refresh remains available. Removed openings stay visible as gray rows in Admin. Mail status separates the web process's configured transport from the daemon's actual mode, recorded with a durable heartbeat. A fresh heartbeat reports real, simulated or unconfigured daemon transport. An absent heartbeat means the daemon has not been observed; a heartbeat older than 600 seconds is stale and current delivery status is unknown. Configuration alone is not evidence of email delivery, and a worker started with `--simulated-email` is always labelled simulated even when the web process has real credentials.
+Open [Home](http://127.0.0.1:8000/home) to register a watch, [Activity](http://127.0.0.1:8000/log) to inspect the daemon, and [Admin](http://127.0.0.1:8000/admin/watches) to create/list/remove fake openings or list/delete watches. `/` redirects to `/home`. The home page contains registration and watch status, without an inbox or provider controls. Navigation is Home / Activity / Admin, with administration consolidated at `/admin/watches`. Email replies belong in your normal mail client. The daemon log updates in place every second, preserving expanded event and email details. Last updated shows the last successful refresh in your browser’s local timezone, including seconds; a failed refresh retains that timestamp and shows a retry notice. Manual refresh remains available. Removed openings stay visible as gray rows in Admin. Mail status separates the web process's configured transport from the daemon's actual mode, recorded with a durable heartbeat. A fresh heartbeat reports real, simulated or unconfigured daemon transport. An absent heartbeat means the daemon has not been observed; a heartbeat older than 600 seconds is stale and current delivery status is unknown. Configuration alone is not evidence of email delivery, and a worker started with `--simulated-email` is always labelled simulated even when the web process has real credentials.
 
 Missing mail credentials leave notifications **queued**, with a visible unconfigured status. They are not silently simulated or marked sent. `sent` means the configured SMTP server accepted the message; it does not prove inbox delivery. Check spam or mailbox filters if SMTP accepted it but you cannot find it. A timeout after submission can leave delivery **unknown**; the worker will not blindly send it again.
 
 ### Model configuration
 
-The default worker uses a real tool-calling model only when configured:
+The default worker uses a real tool-calling model through OpenRouter when configured. Put the token in ignored `.env` locally; do not paste it into chat or commit it:
+
+```dotenv
+OPENROUTER_API_KEY=your-local-openrouter-token
+OPENROUTER_MODEL=openai/gpt-4.1-mini
+```
+
+Change only `OPENROUTER_MODEL` to switch to another tool-calling model available through your OpenRouter account. The OpenRouter adapter uses the standard library, so no extra model dependency is needed. Restart the single worker after changing configuration:
 
 ```sh
-python -m pip install -e '.[model]'
-# Set OPENAI_API_KEY locally in .env or export it in this terminal.
-export OPENAI_MODEL='gpt-4.1-mini'
 python -m reservation_lab --db lab.sqlite worker --tool-budget 8
 ```
 
-Choose a tool-calling model available to your account. Real model calls may incur API charges. Without a model key, ordinary polling and real email notifications continue; reply episodes wait in `model_unconfigured`. After configuration, resume that episode from `/log` → **State, tool traces and recovery**.
+Real model calls may incur API charges. Without an OpenRouter token, ordinary polling and real email notifications continue; reply episodes wait in `model_unconfigured`. The worker never silently substitutes the scripted model, and an old `OPENAI_API_KEY` does not configure the default OpenRouter worker. After configuration, resume a waiting episode from `/log` → **State, tool traces and recovery**. The older OpenAI Responses adapter remains available to Python callers with the optional `.[model]` dependency; it is not the CLI default.
 
 To exercise the software without a real model, use `worker --scripted`. That changes the **model only**: configured real mail is still real. To explicitly simulate both model and email, use:
 
@@ -74,10 +78,10 @@ All credentials are local environment variables or values in ignored `.env`. Do 
 | `IMAP_USER`, `IMAP_PASSWORD` | IMAP login and secret; explicit values override convenience credentials. |
 | `IMAP_MAILBOX` | Folder to read for replies, default `INBOX`. The app does not mark unrelated messages read. |
 | `MAIL_POLL_INTERVAL` | Finite interval from 1–3600 seconds between mailbox polls, default 30. |
-| `OPENAI_API_KEY` | Optional model credential; missing means model episodes wait. |
-| `OPENAI_MODEL` | Optional tool-calling model ID, default `gpt-4.1-mini`. |
+| `OPENROUTER_API_KEY` | Local OpenRouter API token; missing means model episodes wait. Never committed or logged. |
+| `OPENROUTER_MODEL` | Tool-calling model ID; change this single setting to switch models. Default `openai/gpt-4.1-mini`. |
 
-The application uses certificate-verified encrypted SMTP/IMAP connections. Only replies referencing a stored outgoing Message-ID and coming from that watch's email address are eligible. Unrelated messages and outgoing echoes are ignored, not displayed in a fake inbox. Delivery state, inbound deduplication and reply events survive restart; mailbox content and credentials are not dumped into daemon logs.
+The application uses certificate-verified encrypted SMTP/IMAP connections. Only replies referencing a stored outgoing Message-ID and coming from that watch's email address are eligible. Unrelated messages and outgoing echoes are ignored, not displayed in a fake inbox. Delivery state, inbound deduplication and reply events survive restart; unrelated incoming mailbox content and credentials are not dumped into daemon logs. Sent application emails are intentionally visible in their matching log entries.
 
 ## User guide
 
@@ -87,26 +91,21 @@ The application uses certificate-verified encrypted SMTP/IMAP connections. Only 
 | Create or remove an opening | `/admin/watches` → **Create an opening** and **Fake provider openings**. Openings are listed as active or removed; each row has an accessible × removal button. Inventory constraints and scenarios remain simulated. |
 | Delete a watch | `/admin/watches` → **Reservation watches** → the row's × button. This stops future polling and queued work using a durable tombstone. Historical messages, logs and booking records remain available; deleting a watch does not cancel an already submitted booking. Deleted watches disappear from Home and Admin. |
 | Read notifications / reply | Use your normal email client. Reply directly to the application's message so its threading headers are retained. See the authorization format below. |
-| Inspect daemon activity | `/log` lists watch creation, opening creation/detection, queued/sent/received email, booking attempts, confirmed bookings and failures, newest first with UTC timestamps. A queued email is not a sent email. |
+| Inspect daemon activity | `/log` lists watch creation, opening creation/detection, queued/sent/received email, booking attempts, confirmed bookings and failures, newest first with UTC event timestamps. Sent entries include recipient, subject and email body in **Email contents**. New messages show the captured sent payload; historical entries are labelled as legacy stored content when the exact sent payload was not captured. A queued email is not a sent email. |
 | Inspect traces / recover | `/log` → **State, tool traces and recovery** shows attempts, tool arguments/results, jobs and episodes. Recoverable model/budget stops have a resume button; uncertain bookings cannot blindly resubmit. |
 | Reset | Stop the worker, then `/admin/watches` → **Reset learning environment**, or `python -m reservation_lab --db lab.sqlite reset`. This clears all local application and fake-provider state. |
 
 ### Reply to an email
 
-Booking authorization is explicit and scoped to the selected offer. In the **fresh part of your reply**, put this exact command on its own line, replacing the placeholder with the offer ID shown in the email:
+Booking authorization is explicit and scoped to the selected offer. Reply directly to the notification so the mail headers identify the right conversation. To authorize, make the **fresh part of your reply** exactly:
 
 ```text
-AUTHORIZE <offer_id>
+Yes, book this reservation.
 ```
 
-Optionally supply missing or changed known details on one line, for example:
+No offer ID or technical command is needed. Quoted email history does not renew authorization. Ambiguous “book it,” a negated reply, or additional prose does not grant authorization. Other replies may provide information or ask questions; a normal reply without authorization revokes prior authorization. A real model can interpret ordinary text, while the scripted model is only a software driver and does not establish natural-language understanding.
 
-```text
-DETAILS {"phone":"+1 555 010 0123","payment_reference":"test_ok"}
-AUTHORIZE <offer_id>
-```
-
-You may add ordinary text around these commands. A real model can interpret the text; the scripted model is only a software driver and does not establish natural-language understanding. Quoted email history does not renew authorization. Replying “book it” without the exact authorization command is ambiguous and cannot authorize a booking. A normal reply without authorization revokes prior authorization; changed details require fresh validation. New replies supersede stale decisions before submission. Once an attempt is submitted, confirmed or uncertain, follow-up replies are read-only and cannot trigger a second submission.
+Changed details require fresh validation. New replies supersede stale decisions before submission. Once an attempt is submitted, confirmed or uncertain, follow-up replies are read-only and cannot trigger a second submission.
 
 ### Watch input
 
@@ -203,7 +202,7 @@ Tool schemas and the agent directive live in [agent.py](reservation_lab/agent.py
 
 ### HTTP boundary
 
-`GET /` redirects to `/home`; `/home` renders registration/status and `/log` renders daemon activity and safe diagnostic summaries; `/admin/watches` consolidates watch administration and fake provider controls. `/api/log` returns recent log records and safe transport status; `/api/state` is the explicit raw-state inspection endpoint. The activity page embeds only allowlisted diagnostic summaries, omitting client payment references, mail bodies, credentials and model history while preserving tool names and outcomes. POST paths are `/watches`, `/watches/delete`, `/offers`, `/offers/remove`, `/resume` and `/reset`. The legacy `/reply` API remains for internal/software use; the UI has no local inbox or reply form. Successful watch creation redirects to `/home`; opening create/remove, watch deletion and reset redirect to `/admin/watches`; episode resume redirects to `/log`. Forms include a server-generated CSRF token. JSON requests require an `X-CSRF-Token` header; request a UI page from the same local session to obtain its hidden token. JSON field names follow the tables/Python APIs above. `/offers/remove` requires `offer_id`; `/watches/delete` requires the nonempty string `watch_id` for an existing watch (the same ID shown on the admin row); `/resume` requires `conversation_id`; `/reset` requires `confirm: true`. Request bodies are limited to 65,536 bytes. The server only binds to loopback, validates the Host authority and Origin against the server’s loopback host/port, rejects cross-origin requests and escapes HTML. It is a local learning server, not a hosted multi-user service.
+`GET /` redirects to `/home`; `/home` renders registration/status and `/log` renders daemon activity and safe diagnostic summaries; `/admin/watches` consolidates watch administration and fake provider controls. `/api/log` returns recent log records and safe transport status; `/api/state` is the explicit raw-state inspection endpoint. The activity page embeds allowlisted diagnostic summaries, omitting unrelated client details, credentials and model history while preserving tool names and outcomes. Matching sent-email entries separately show the recipient, subject and body; this is intentional and limited to application outbound email. POST paths are `/watches`, `/watches/delete`, `/offers`, `/offers/remove`, `/resume` and `/reset`. The legacy `/reply` API remains for internal/software use; the UI has no local inbox or reply form. Successful watch creation redirects to `/home`; opening create/remove, watch deletion and reset redirect to `/admin/watches`; episode resume redirects to `/log`. Forms include a server-generated CSRF token. JSON requests require an `X-CSRF-Token` header; request a UI page from the same local session to obtain its hidden token. JSON field names follow the tables/Python APIs above. `/offers/remove` requires `offer_id`; `/watches/delete` requires the nonempty string `watch_id` for an existing watch (the same ID shown on the admin row); `/resume` requires `conversation_id`; `/reset` requires `confirm: true`. Request bodies are limited to 65,536 bytes. The server only binds to loopback, validates the Host authority and Origin against the server’s loopback host/port, rejects cross-origin requests and escapes HTML. It is a local learning server, not a hosted multi-user service.
 
 ## Software tests and real-model evals
 
