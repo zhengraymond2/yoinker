@@ -33,8 +33,15 @@ class Accounts:
         self.client_id = os.environ.get('GOOGLE_CLIENT_ID', '').strip()
 
     def session(self, cookie_header):
+        # Google's g_state can contain unquoted JSON. Parsing the entire header
+        # with SimpleCookie discards our session if that unrelated cookie comes
+        # first. Parse only our cookie, and reject duplicate session cookies.
+        parts = [part.strip() for part in cookie_header.split(';')
+                 if part.strip().partition('=')[0] == COOKIE]
+        if len(parts) != 1:
+            return None
         try:
-            cookies = SimpleCookie(cookie_header)
+            cookies = SimpleCookie(parts[0])
             token = cookies[COOKIE].value if COOKIE in cookies else ''
         except CookieError:
             return None
@@ -128,10 +135,15 @@ class Accounts:
         for source, target, field in [('phoneNumbers','phone','value'), ('addresses','address','formattedValue')]:
             items = person.get(source, [])
             primary = next((item for item in items if item.get('metadata', {}).get('primary')), items[0] if items else {})
-            if primary.get(field):
-                changes[target] = primary[field]
+            value = primary.get(field)
+            if target == 'phone':
+                value = primary.get('canonicalForm') or value
+            elif not value:
+                value = ', '.join(primary[key] for key in ('streetAddress','city','region','postalCode','country') if primary.get(key))
+            if value:
+                changes[target] = value
         self.update(user, changes)
-        return bool(changes)
+        return changes
 
     @staticmethod
     def watch_data(user, data):

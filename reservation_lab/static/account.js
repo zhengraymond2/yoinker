@@ -11,6 +11,10 @@ async function accountPost(path, data) {
 }
 
 window.onGoogleSignIn = async ({credential}) => {
+  if (!credential) {
+    document.getElementById('account-status').textContent = 'Google sign-in did not complete. Please try again.';
+    return;
+  }
   try {
     await accountPost('/auth/google', {credential});
     window.location.assign('/profile');
@@ -35,9 +39,13 @@ if (importButton) importButton.addEventListener('click', () => {
       if (result.error) { status.textContent = 'Permission was not granted. You can enter your details below.'; return; }
       try {
         const response = await accountPost('/profile/google', {access_token: result.access_token});
-        const {imported} = await response.json();
-        if (imported) window.location.reload();
-        else status.textContent = 'Google did not return a phone number or address. Please enter them below.';
+        const {imported, details} = await response.json();
+        const profile = document.querySelector('form[action="/profile"]');
+        for (const [field, value] of Object.entries(details)) profile.elements[field].value = value;
+        const missing = [!details.phone && 'phone number', !details.address && 'address'].filter(Boolean);
+        status.textContent = !imported ? 'Google did not return a phone number or address. Please enter them below.'
+          : missing.length ? 'Imported available details. Google did not return your ' + missing.join(' or ') + '; please enter it below.'
+          : 'Your phone number and address were imported and saved.';
       } catch (error) { status.textContent = error.message; }
     }
   });
