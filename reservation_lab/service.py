@@ -4,6 +4,7 @@ No model participates in watch polling, email delivery or reply persistence.
 """
 from __future__ import annotations
 
+from datetime import date
 import hashlib
 import uuid
 
@@ -18,6 +19,15 @@ RECOVERABLE = {'budget_exhausted', 'model_error', 'model_unconfigured', 'stopped
 
 def new_id():
     return uuid.uuid4().hex
+
+
+def reservation_summary(watch):
+    """Customer notification containing only the location and readable dates."""
+    def readable(value):
+        day=date.fromisoformat(value)
+        return f"{day.strftime('%B')} {day.day}, {day.year}"
+    location=' '.join(watch['location'].split())
+    return location+'\n'+readable(watch['start_date'])+' – '+readable(watch['end_date'])
 
 
 class Service:
@@ -109,8 +119,7 @@ class Service:
                                     'authorization': None, 'created_at': self.store.clock()}
                     self.store.put('conversations', conversation, conn)
                     self._queue_message(conn, conversation['id'],
-                        f"Opening {offer['id']} at {watch['location']}, {watch['start_date']} to {watch['end_date']}. "
-                        'Reply to this email using the authorization instructions below. Reservations are simulated; no booking has been made.',
+                        reservation_summary(watch),
                         'opening:'+watch['id']+':'+offer['id'])
                     self.store.log('opening_detected','Opening detected by poller; notification queued',{'watch_id':watch['id'],'offer_id':offer['id'],'conversation_id':conversation['id']},conn,key='detected:'+watch['id']+':'+offer['id'])
                     count += 1
@@ -162,13 +171,13 @@ class Service:
             if prior:
                 message['in_reply_to']=prior[-1]['email_message_id']
                 message['references']=[m['email_message_id'] for m in prior][-20:]
+            subject='Reservation at '+' '.join(watch['location'].split())
+            body=reservation_summary(watch) if message.get('dedupe_key','').startswith(('opening:','upgrade:')) else message['body']
+            body=body.replace('\r\n','\n').replace('\r','\n')
+            if not body.endswith('\n'): body+='\n'
+            message.update(sent_subject=subject,sent_body=body,client_version=client['version'])
             self.store.put('messages',message,conn)
-            outgoing=dict(message,subject='Reservation watch: '+conversation['offer_id'],body=message['body']+
-                '\n\n-- Reservation Lab reply instructions --\nReservations are simulated; email transport is real when configured.\n'
-                'To authorize this selected offer with your current details, type this on its own line ABOVE quoted history:\n'
-                'AUTHORIZE '+conversation['offer_id']+'\n'
-                'Optional changed details on one line: DETAILS {"phone":"+1 555 010 0123"}\n'
-                'Use only synthetic payment_reference values beginning test_. No authorization command means wait/revoke prior authorization.')
+            outgoing=dict(message,subject=subject,body=body)
         try:
             result=self.mail_transport.send(outgoing)
         except DeliveryFailed:
@@ -317,8 +326,8 @@ class Service:
                     self.store.log('email_received','Received email reply with invalid reply commands',
                         {'conversation_id':conversation['id'],'reason_code':'invalid_reply_commands'},conn,key='received:'+receipt_id)
                     self._queue_message(conn,conversation['id'],
-                        'Your reply could not be processed. Use a fresh plain-text reply and valid DETAILS JSON with documented client fields. '
-                        'To authorize, use the exact AUTHORIZE instruction below. Do not include real payment data.',
+                        'I could not understand your reply. Please send a new message with the information you want to share. '
+                        'To confirm, reply: Yes, book this reservation.',
                         'invalid-email:'+receipt_id)
                     self.store.put('mail_receipts',receipt,conn); continue
                 if outbound['status'] in {'sending','delivery_unknown'}:
@@ -326,6 +335,10 @@ class Service:
                     # notification reached them even if its SMTP response was lost.
                     outbound.update(status='sent',delivery_reason='recipient_reply_received',sent_at=self.store.clock())
                     self.store.put('messages',outbound,conn)
+                    self.store.log('email_sent','Email delivery confirmed by recipient reply',
+                        {'message_id':outbound['id'],'conversation_id':conversation['id']},conn,key='email-sent:'+outbound['id'])
+                if parsed.get('authorization_source')=='friendly' and outbound.get('client_version')!=client['version']:
+                    parsed['authorize']=False
                 event=self.reply(conversation['id'],parsed['text'],parsed['client_updates'],
                                  parsed['authorize'],conversation['offer_id'] if parsed['authorize'] else None,conn=conn)
                 inbound=self.store.get('messages',event['payload']['message_id'],conn)
@@ -367,8 +380,7 @@ class Service:
                 messages=[m for m in self.store.list('messages',conn) if m.get('conversation_id')==conversation['id'] and m.get('direction')=='outbound']
                 if any(m.get('status')=='delivered' and m.get('transport')!='real' for m in messages) and not any(m.get('status') in {'queued','sending','sent','delivery_unknown'} for m in messages):
                     self._queue_message(conn,conversation['id'],
-                        f"Your reservation watch at {watch['location']} has a selected opening {conversation['offer_id']}. "
-                        'Email transport is now real; reservations remain simulated. Availability will be rechecked before booking.',
+                        reservation_summary(watch),
                         'upgrade:'+conversation['id'])
             self.store.put('app_meta',{'id':'legacy_demo_email_migration_v1','completed_at':self.store.clock(),'migrated_client_ids':migrated},conn)
 
@@ -393,7 +405,18 @@ class Service:
         mail=dict(self.mail_status,configured_mode=self.mail_status['mode'],daemon_mode=runtime.get('mail_mode'),
             daemon_last_seen=runtime.get('last_seen'),daemon_reason=runtime.get('mail_reason'),daemon_model_kind=runtime.get('model_kind'),
             daemon_fresh=runtime.get('last_seen') is not None and 0<=self.store.clock()-runtime['last_seen']<=600)
-        result.update(jobs=self.store.jobs(), events=self.store.events(), daemon_logs=self.store.logs(), mail=mail,
+        logs=self.store.logs()
+        messages={message['id']:message for message in result['messages']}
+        for entry in logs:
+            if entry['kind']!='email_sent': continue
+            message=messages.get(entry.get('details',{}).get('message_id'))
+            if not message: continue
+            exact='sent_body' in message and 'sent_subject' in message
+            entry['email']={'to':message.get('to',''),
+                'subject':message['sent_subject'] if exact else message.get('subject',''),
+                'body':message['sent_body'] if exact else message.get('body',''),
+                'content_source':'sent_snapshot' if exact else 'legacy_stored'}
+        result.update(jobs=self.store.jobs(), events=self.store.events(), daemon_logs=logs, mail=mail,
                       inventory=self.provider.inventory() if callable(getattr(self.provider,'inventory',None)) else [],
                       provider_bookings=self.provider.bookings() if callable(getattr(self.provider,'bookings',None)) else [])
         return result

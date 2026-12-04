@@ -1,4 +1,4 @@
-"""TLS email transport and explicit reply commands, implemented with stdlib only.
+"""TLS email transport and explicit reply consent, implemented with stdlib only.
 
 Real transport uses a configured application mailbox. It never uses watch
 recipients as sender credentials. ``SimulatedMailTransport`` is opt-in software
@@ -153,14 +153,18 @@ def fresh_reply(body: str) -> str:
 
 
 def parse_reply(body: str, offer_id: str) -> dict:
-    """Parse fresh text plus exact AUTHORIZE/DETAILS commands.
+    """Accept exact fresh confirmation for the header-correlated reservation.
 
-    ``AUTHORIZE <selected-offer-id>`` must occupy its own line. ``DETAILS``
-    accepts one JSON object of documented client fields. Plain “book it” is not
-    authorization. Quoted history and forwarded/signature blocks are excluded.
+    The whole fresh reply must be ``Yes, book this reservation`` (case
+    insensitive, optional final period/exclamation). Questions, extra prose,
+    negation and quoted history do not grant consent. Legacy AUTHORIZE and
+    DETAILS commands remain accepted for existing clients without being added
+    to customer emails. The service also checks the referenced client version.
     """
     text=fresh_reply(body)
+    friendly=bool(re.fullmatch(r'yes, book this reservation[.!]?',text,re.IGNORECASE|re.ASCII))
     authorized=False; updates={}; details_seen=False
+    prose=[]
     for line in text.splitlines():
         line=line.strip()
         if line.startswith('AUTHORIZE '):
@@ -172,7 +176,12 @@ def parse_reply(body: str, offer_id: str) -> dict:
             try: candidate=json.loads(line[8:])
             except (ValueError, TypeError): raise ValueError('DETAILS requires a valid JSON object') from None
             updates=validate_client(candidate,partial=True)
-    return {'text':text,'authorize':authorized,'client_updates':updates}
+        else:
+            prose.append(line)
+    if authorized and re.search(r"\b(no|not|don't|stop|wait|cancel)\b",' '.join(prose),re.IGNORECASE):
+        authorized=False
+    source='friendly' if friendly else 'legacy' if authorized else None
+    return {'text':text,'authorize':friendly or authorized,'client_updates':updates,'authorization_source':source}
 
 
 class SimulatedMailTransport:

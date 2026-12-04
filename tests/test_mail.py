@@ -51,7 +51,10 @@ class MailTests(unittest.TestCase):
         message=self.store.get('messages',self.message['id'])
         self.assertEqual(message['status'],'sent')
         self.assertEqual(len(self.transport.sent),1)
-        self.assertIn('AUTHORIZE '+self.offer['id'],self.transport.sent[0]['body'])
+        self.assertEqual(self.transport.sent[0]['subject'],'Reservation at Lake')
+        self.assertEqual(self.transport.sent[0]['body'],'Lake\nJuly 1, 2035 – July 3, 2035\n')
+        for technical in ('AUTHORIZE','DETAILS','simulated','Reservation Lab',self.offer['id']):
+            self.assertNotIn(technical,self.transport.sent[0]['body'])
         self.assertEqual(self.transport.sent[0]['to'],'rwen6228@gmail.com')
         self.assertTrue(any(l['kind']=='email_sent' for l in self.store.logs()))
 
@@ -170,6 +173,8 @@ class MailTests(unittest.TestCase):
         self.assertEqual(message['status'],'sent')
         self.assertEqual(message['delivery_reason'],'recipient_reply_received')
         self.assertEqual(len(self.transport.sent),1)
+        sent=next(entry for entry in self.service.snapshot()['daemon_logs'] if entry['kind']=='email_sent')
+        self.assertEqual(sent['email']['body'],self.transport.sent[0]['body'])
 
     def test_receipt_cursor_and_reply_rollback_together(self):
         self.transport.incoming=[self.incoming()]
@@ -254,6 +259,105 @@ class MailTests(unittest.TestCase):
         self.assertEqual(after['authorization'],before['authorization'])
         self.assertEqual(after['inbound_revision'],before['inbound_revision'])
         self.assertEqual(len([m for m in self.store.list('messages') if m.get('status')=='queued']),queued)
+
+    def test_sent_snapshot_is_persisted_before_transport_and_used_by_logs(self):
+        store=self.store
+        class InspectingTransport(StubMail):
+            def send(transport,message):
+                saved=store.get('messages',message['id'])
+                self.assertEqual(saved['sent_body'],message['body'])
+                self.assertEqual(saved['sent_subject'],message['subject'])
+                self.assertEqual(saved['status'],'sending')
+                return super().send(message)
+        transport=InspectingTransport(); self.service.mail_transport=transport
+        self.service.deliver(self.message['id'])
+        saved=self.store.get('messages',self.message['id'])
+        saved['body']='An edited stored draft is not what was sent.'
+        self.store.put('messages',saved)
+        entry=next(log for log in self.service.snapshot()['daemon_logs'] if log['kind']=='email_sent')
+        self.assertEqual(entry['email'],{'to':'rwen6228@gmail.com','subject':transport.sent[0]['subject'],
+                         'body':transport.sent[0]['body'],'content_source':'sent_snapshot'})
+        self.assertEqual(set(entry['email']),{'to','subject','body','content_source'})
+
+    def test_legacy_sent_email_log_uses_only_recorded_content_without_reconstruction(self):
+        legacy={'id':'legacy-sent','direction':'outbound','conversation_id':self.conversation['id'],
+                'status':'sent','body':'The old stored email body.','to':'historic@example.test'}
+        self.store.put('messages',legacy)
+        self.store.log('email_sent','Historical send',{'message_id':legacy['id']})
+        entry=next(log for log in self.service.snapshot()['daemon_logs'] if log['kind']=='email_sent')
+        self.assertEqual(entry['email'],{'to':'historic@example.test','subject':'',
+                         'body':legacy['body'],'content_source':'legacy_stored'})
+        self.assertNotIn('sent_body',self.store.get('messages',legacy['id']))
+        self.assertFalse(self.transport.sent)
+
+    def test_friendly_consent_is_exact_and_correlated_to_current_client_details(self):
+        for text in ('Yes, book this reservation.','YES, BOOK THIS RESERVATION!', 'yes, book this reservation'):
+            with self.subTest(text=text): self.assertTrue(parse_reply(text,self.offer['id'])['authorize'])
+        for text in ('book it','yes','Yes, book this reservation?', 'No, do not book this reservation.', 'Yes, book this reservation. Actually, wait.',
+                     'Yes, book this reservation.\nOnly if all eight of us fit.', '"Yes, book this reservation."'):
+            with self.subTest(text=text): self.assertFalse(parse_reply(text,self.offer['id'])['authorize'])
+        for text in ('> Yes, book this reservation.','On Tuesday, App wrote:\nYes, book this reservation.'):
+            with self.subTest(text=text):
+                try: result=parse_reply(text,self.offer['id'])
+                except ValueError: continue
+                self.assertFalse(result['authorize'])
+        self.transport.incoming=[self.incoming(body='Yes, book this reservation.')]
+        self.assertEqual(self.service.receive_emails(),1)
+        conversation=self.store.get('conversations',self.conversation['id'])
+        client=self.store.get('clients',self.watch['client_id'])
+        self.assertEqual(conversation['authorization'],{'offer_id':self.offer['id'],'client_version':client['version']})
+
+    def test_friendly_consent_cannot_approve_a_changed_snapshot(self):
+        incoming=self.incoming(body='Yes, book this reservation.')
+        client=self.store.get('clients',self.watch['client_id'])
+        client['details']['group_size']=3; client['version']+=1
+        self.store.put('clients',client)
+        self.transport.incoming=[incoming]
+        self.assertEqual(self.service.receive_emails(),1)
+        self.assertIsNone(self.store.get('conversations',self.conversation['id'])['authorization'])
+
+    def test_follow_up_payload_does_not_add_commands_or_simulation_boilerplate(self):
+        self.service.deliver(self.message['id'])
+        with self.store.transaction() as conn:
+            followup=self.service._queue_message(conn,self.conversation['id'],'Please tell me your arrival time.','customer-question')
+        self.service.deliver(followup['id'])
+        self.assertEqual(self.transport.sent[-1]['body'],'Please tell me your arrival time.\n')
+        self.assertEqual(self.transport.sent[-1]['subject'],'Reservation at Lake')
+        self.assertEqual(self.transport.sent[-1]['in_reply_to'],self.transport.sent[0]['email_message_id'])
+
+    def test_scripted_authorization_request_uses_customer_language(self):
+        from reservation_lab.agent import Agent, ScriptedModel
+        self.service.deliver(self.message['id'])
+        event=self.service.reply(self.conversation['id'],'book it')
+        episode=Agent(self.store,self.service.provider,ScriptedModel()).run(self.conversation['id'],event['id'])
+        self.assertEqual(episode['state'],'authorization_required')
+        contact=next(t['arguments']['message'] for t in self.store.list('traces') if t['name']=='contact_user')
+        self.assertIn('Yes, book this reservation.',contact)
+        for technical in ('AUTHORIZE','DETAILS','simulated',self.offer['id']): self.assertNotIn(technical,contact)
+
+    def test_booking_outcome_email_is_customer_copy_without_internal_identifiers(self):
+        from reservation_lab.agent import Agent, ScriptedModel
+        self.service.deliver(self.message['id'])
+        event=self.service.reply(self.conversation['id'],'Please reserve this site.',authorize=True,offer_id=self.offer['id'])
+        episode=Agent(self.store,self.service.provider,ScriptedModel()).run(self.conversation['id'],event['id'])
+        self.assertEqual(episode['state'],'confirmed')
+        notice=next(m for m in self.store.list('messages') if m['status']=='queued')
+        self.service.deliver(notice['id'])
+        body=self.transport.sent[-1]['body']
+        self.assertIn('reservation is confirmed',body)
+        booking=self.service.provider.bookings()[0]
+        for internal in ('Simulated','simulated','attempt',self.offer['id'],booking['id']): self.assertNotIn(internal,body)
+
+    def test_unconfigured_agent_customer_notice_omits_configuration_instructions(self):
+        from reservation_lab.agent import Agent
+        self.service.deliver(self.message['id'])
+        event=self.service.reply(self.conversation['id'],'Please help.')
+        episode=Agent(self.store,self.service.provider,None).run(self.conversation['id'],event['id'])
+        self.assertEqual(episode['state'],'model_unconfigured')
+        notice=next(m for m in self.store.list('messages') if m['status']=='queued')
+        self.service.deliver(notice['id'])
+        body=self.transport.sent[-1]['body']
+        for internal in ('OPENAI_API_KEY','model','episode','tool','trace','simulated'): self.assertNotIn(internal,body)
 
 
 if __name__=='__main__': unittest.main()
