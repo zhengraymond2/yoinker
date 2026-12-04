@@ -452,8 +452,8 @@ def make_server(service, host='127.0.0.1', port=8000):
                     return
                 if self.path == '/profile/google':
                     self.only(data, {'access_token'})
-                    imported = self.server.accounts.import_google(self.user, data.get('access_token'))
-                    self.send(200, json.dumps({'imported':imported}), 'application/json')
+                    details = self.server.accounts.import_google(self.user, data.get('access_token'))
+                    self.send(200, json.dumps({'imported':bool(details), 'details':details}), 'application/json')
                     return
                 if self.path == '/profile/payment/setup':
                     self.only(data, {'consent'})

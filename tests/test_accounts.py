@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 from reservation_lab.service import Service
 from reservation_lab.storage import Store
@@ -78,6 +79,30 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.request('GET','/profile')[0],303)
         self.assertEqual(self.request('POST','/watches',WATCH)[0],401)
         self.assertEqual(self.service.store.list('watches'),[])
+
+    def test_google_state_cookie_does_not_hide_session_during_sign_in(self):
+        self.cookie = 'g_state={"i_l":0}; ' + self.cookie
+        conn = http.client.HTTPConnection('127.0.0.1',self.server.server_port)
+        with patch.object(self.server.accounts,'verify_google',return_value=CLAIMS):
+            conn.request('POST','/auth/google',urlencode({'credential':'google-token','csrf':self.csrf}),
+                         {'Content-Type':'application/x-www-form-urlencoded','Cookie':self.cookie})
+            response = conn.getresponse()
+            self.assertEqual(response.status,303)
+            self.assertEqual(response.getheader('Location'),'/profile')
+            cookie = response.getheader('Set-Cookie').split(';')[0]
+            response.read()
+        conn.close()
+        status, profile, _ = self.request('GET','/profile',cookie='g_state={"i_l":0}; ' + cookie)
+        self.assertEqual(status,200)
+        self.assertIn('Ada Lovelace',profile)
+        self.assertIn('Import phone and address from Google',profile)
+
+    def test_ambiguous_or_invalid_session_cookies_are_rejected(self):
+        session = self.server.accounts.session(self.cookie)
+        self.assertIsNotNone(session)
+        for invalid in (self.cookie + '; ' + self.cookie, 'reservation_session=not-a-session',
+                        'reservation_session=' + 'x'*129):
+            self.assertIsNone(self.server.accounts.session(invalid))
 
     def test_login_rotates_cookie_and_uses_persistent_opaque_session(self):
         old = self.cookie
@@ -172,6 +197,29 @@ class AccountTests(unittest.TestCase):
         self.assertIn('Google address',body)
         self.assertIn('+1 555 999 9999',body)
         self.assertNotIn('short-lived',json.dumps(self.service.store.list('accounts')))
+
+    def test_google_contacts_use_canonical_phone_and_structured_address(self):
+        self.login()
+        with patch('reservation_lab.accounts.google_json',side_effect=[{'sub':CLAIMS['sub']},
+            {'phoneNumbers':[{'value':'(555) 123-4567 ext. 5','canonicalForm':'+15551234567'}],
+             'addresses':[{'streetAddress':'123 Main St','city':'Oakland','region':'CA','postalCode':'94612','country':'US'}]}]):
+            result = self.request('POST','/profile/google',{'access_token':'short-lived'})
+        self.assertEqual(result[0],200)
+        details = json.loads(result[1])['details']
+        self.assertEqual(details['phone'],'+15551234567')
+        self.assertIn('123 Main St',details['address'])
+        self.assertIn('94612',details['address'])
+        self.assertIn('+15551234567',self.request('GET','/profile')[1])
+
+    def test_google_contacts_leave_existing_fields_when_google_has_no_data(self):
+        self.login()
+        self.request('POST','/profile',{'phone':'+15551234567','address':'Saved address'})
+        with patch('reservation_lab.accounts.google_json',side_effect=[{'sub':CLAIMS['sub']}, {}]):
+            result = self.request('POST','/profile/google',{'access_token':'short-lived'})
+        self.assertEqual(json.loads(result[1]),{'imported':False,'details':{}})
+        profile = self.request('GET','/profile')[1]
+        self.assertIn('Saved address',profile)
+        self.assertIn('+15551234567',profile)
 
     def test_payment_setup_requires_login_consent_and_configuration(self):
         self.assertEqual(self.request('POST','/profile/payment/setup',{'consent':True})[0],401)
