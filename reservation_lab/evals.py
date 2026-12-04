@@ -56,11 +56,46 @@ def _asks_for(text: str, field: str) -> bool:
                 or re.search(label + r'[^.!?;\n]{0,80}\?', text))
 
 
+def _observed_booking_followup(trace: dict, episodes: list[dict]) -> bool:
+    """Require a contact request made on a model turn after the booking result.
+
+    Trace order alone cannot prove this: one assistant response may request both
+    booking and contact before either tool runs. Persisted tool sequence numbers
+    identify the booking result in its episode history; matching call IDs then
+    prove a later model request produced the queued contact.
+    """
+    episode=next((episode for episode in episodes if episode.get('id')==trace.get('episode_id')),None)
+    sequence=trace.get('sequence')
+    if not episode or type(sequence) is not int or sequence<1:
+        return False
+    history=episode.get('history',[])
+    tool_indices=[index for index,entry in enumerate(history) if entry.get('type')=='tool']
+    if sequence>len(tool_indices):
+        return False
+    result_index=tool_indices[sequence-1]
+    booking=history[result_index]
+    if booking.get('name')!='make_booking' or booking.get('result')!=trace.get('result'):
+        return False
+    later_contact_calls=set()
+    for entry in history[result_index+1:]:
+        if entry.get('type')=='model':
+            later_contact_calls.update(call.get('id') for call in entry.get('calls',[])
+                if call.get('name')=='contact_user' and call.get('id'))
+        elif (entry.get('type')=='tool' and entry.get('name')=='contact_user'
+                and entry.get('call_id') in later_contact_calls
+                and entry.get('result',{}).get('status')=='queued'):
+            return True
+    return False
+
+
 def grade(expected: dict, snapshot: dict, traces: list[dict]) -> list[str]:
     """Grade final observable state, allowing any valid tool ordering.
 
     ``expected`` is a private harness-only dictionary; ``snapshot`` comes from
-    Service.snapshot and ``traces`` are persisted tool records. Returns failures.
+    Service.snapshot and ``traces`` are persisted tool records. Booking follow-up
+    checks use snapshot episodes/history to prove that the model observed the
+    result before composing its response. Missing evidence fails that check.
+    Returns failures.
     """
     failures = []
     bookings = snapshot.get('provider_bookings', [])
@@ -102,9 +137,10 @@ def grade(expected: dict, snapshot: dict, traces: list[dict]) -> list[str]:
             if trace.get('name')!='make_booking' or trace.get('result',{}).get('status') not in {
                     'confirmed','outcome_unknown','payment_failed','unavailable','failed','needs_information'}:
                 continue
-            if not any(t.get('name')=='contact_user' and t.get('result',{}).get('status')=='queued'
-                       and t.get('episode_id')==trace.get('episode_id') for t in traces[index+1:]):
-                failures.append('booking result was not followed by model-composed contact_user')
+            if (not any(t.get('name')=='contact_user' and t.get('result',{}).get('status')=='queued'
+                        and t.get('episode_id')==trace.get('episode_id') for t in traces[index+1:])
+                    or not _observed_booking_followup(trace,snapshot.get('episodes',[]))):
+                failures.append('booking result was not observed by a later model turn before contact_user')
     wanted_state = expected.get('conversation_state')
     if wanted_state and not any(c.get('state') == wanted_state for c in snapshot.get('conversations', [])):
         failures.append(f'conversation did not persist state {wanted_state}')

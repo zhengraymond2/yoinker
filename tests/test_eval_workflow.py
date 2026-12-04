@@ -28,12 +28,29 @@ class EvalWorkflowTests(unittest.TestCase):
         self.assertTrue(grade({'prompt_navigation':True},{},[opened]))
 
     def test_booking_result_requires_later_model_composed_contact(self):
-        booking={'name':'make_booking','episode_id':'episode-1',
+        booking={'name':'make_booking','episode_id':'episode-1','sequence':1,
                  'result':{'status':'confirmed','booking_id':'known-booking'}}
-        contact={'name':'contact_user','episode_id':'episode-1','result':{'status':'queued'}}
+        contact={'name':'contact_user','episode_id':'episode-1','sequence':2,'result':{'status':'queued'}}
+        history=[{'type':'model','calls':[{'id':'book','name':'make_booking'}]},
+                 {'type':'tool','call_id':'book','name':'make_booking','result':booking['result']},
+                 {'type':'model','calls':[{'id':'contact','name':'contact_user'}]},
+                 {'type':'tool','call_id':'contact','name':'contact_user','result':contact['result']}]
+        snapshot={'episodes':[{'id':'episode-1','history':history}]}
         self.assertTrue(grade({'booking_followup':True},{},[contact,booking]))
-        self.assertEqual(grade({'booking_followup':True},{},[booking,contact]),[])
+        self.assertEqual(grade({'booking_followup':True},snapshot,[booking,contact]),[])
         contact['episode_id']='unrelated-episode'
+        self.assertTrue(grade({'booking_followup':True},snapshot,[booking,contact]))
+
+    def test_batched_booking_and_contact_cannot_claim_observed_outcome(self):
+        booking={'name':'make_booking','episode_id':'episode-1','sequence':1,
+                 'result':{'status':'confirmed','booking_id':'known-booking'}}
+        contact={'name':'contact_user','episode_id':'episode-1','sequence':2,'result':{'status':'queued'}}
+        history=[{'type':'model','calls':[{'id':'book','name':'make_booking'},
+                                         {'id':'contact','name':'contact_user'}]},
+                 {'type':'tool','call_id':'book','name':'make_booking','result':booking['result']},
+                 {'type':'tool','call_id':'contact','name':'contact_user','result':contact['result']}]
+        snapshot={'episodes':[{'id':'episode-1','history':history}]}
+        self.assertTrue(grade({'booking_followup':True},snapshot,[booking,contact]))
         self.assertTrue(grade({'booking_followup':True},{},[booking,contact]))
 
     def test_scripted_report_includes_agent_generated_opening_and_prompt_manifest(self):
