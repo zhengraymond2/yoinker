@@ -166,13 +166,12 @@ class Service:
             if not recipient: raise ValueError('Watch email is required for delivery')
             prior=[m for m in self.store.list('messages',conn) if m['conversation_id']==conversation['id']
                    and m['id']!=message_id and m.get('email_message_id') and m['status'] in {'sent','delivered'}]
-            message.setdefault('email_message_id','<'+message_id+'@reservation-lab.local>')
             message.update(status='sending',to=recipient,transport=self.mail_status['mode'],send_started_at=self.store.clock())
             if prior:
                 message['in_reply_to']=prior[-1]['email_message_id']
                 message['references']=[m['email_message_id'] for m in prior][-20:]
             subject='Reservation at '+' '.join(watch['location'].split())
-            body=reservation_summary(watch) if message.get('dedupe_key','').startswith('opening:') else message['body']
+            body=message['body']
             body=body.replace('\r\n','\n').replace('\r','\n')
             if not body.endswith('\n'): body+='\n'
             message.update(sent_subject=subject,sent_body=body,client_version=client['version'])
