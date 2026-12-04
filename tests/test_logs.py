@@ -1,0 +1,149 @@
+"""Durable daemon activity tests. Scripted runs test software, not LLM quality."""
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from reservation_lab.agent import Agent, ScriptedModel
+from reservation_lab.provider import FakeReservationClient
+from reservation_lab.service import Service
+from reservation_lab.storage import Store
+
+
+class LogTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / 'lab.sqlite'
+        self.now = 2000000000.0
+        self.store = Store(self.path, clock=lambda: self.now)
+
+    def test_logs_migrate_existing_store_and_persist_ordered_bounded_history(self):
+        # The database existed before logging was added and still contains state.
+        self.store.put('watches', {'id':'preserved'})
+        with sqlite3.connect(self.path) as connection:
+            connection.execute('DROP TABLE IF EXISTS daemon_logs')
+        reopened = Store(self.path, clock=lambda: self.now)
+        first = reopened.log('watch_created', 'Watch created', {'watch_id':'preserved'}, key='watch:preserved')
+        self.now += 1
+        reopened.log('opening_created', 'Opening created', {'offer_id':'one'})
+        reopened.log('opening_detected', 'Opening detected by poller')
+        self.assertEqual(first['created_at'], self.now - 1)
+        self.assertEqual([x['kind'] for x in Store(self.path).logs(limit=2)], ['opening_created','opening_detected'])
+        self.assertEqual(reopened.get('watches','preserved'), {'id':'preserved'})
+        self.assertEqual(len(reopened.logs()), 3)
+
+    def test_log_deduplication_and_rollback_are_atomic(self):
+        first = self.store.log('email_sent', 'Email sent', {'message_id':'one'}, key='sent:one')
+        self.assertEqual(first, self.store.log('email_sent', 'Email sent', key='sent:one'))
+        with self.assertRaises(RuntimeError):
+            with self.store.transaction() as connection:
+                self.store.put('watches', {'id':'rolled-back'}, connection)
+                self.store.log('watch_created','Watch created',conn=connection)
+                raise RuntimeError('simulated failure')
+        self.assertEqual(len(self.store.logs()), 1)
+        self.assertIsNone(self.store.get('watches','rolled-back'))
+        self.store.put('mail_receipts', {'id':'receipt-one','message_id':'mail-one'})
+        self.store.put('mail_cursors', {'id':'mailbox-one','uid':1})
+        self.store.reset()
+        self.assertEqual(self.store.logs(), [])
+        self.assertEqual(self.store.list('mail_receipts'), [])
+        self.assertEqual(self.store.list('mail_cursors'), [])
+
+    def test_log_validation_and_secret_redaction(self):
+        for kind, message in [('', 'Message'), ('bad kind', 'Message'), ('kind',''), ('kind','x'*1001), ('kind','\ud800')]:
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                self.store.log(kind, message)
+        for limit in [True, 0, 1001, 'all']:
+            with self.subTest(limit=limit), self.assertRaises(ValueError): self.store.logs(limit)
+        details = {'smtp_password':'never-show', 'nested':{'access_token':'private-token'},
+                   'payment_reference':'test_secret_payment', 'body':'raw mailbox contents',
+                   'offer_id':'safe-id', 'reason_code':'synthetic_payment_declined'}
+        entry = self.store.log('booking_failed','Booking failed', details)
+        text = json.dumps(entry)
+        for private in ['never-show','private-token','test_secret_payment','raw mailbox contents']:
+            self.assertNotIn(private, text)
+        self.assertEqual(entry['details']['offer_id'], 'safe-id')
+        self.assertEqual(entry['details']['reason_code'], 'synthetic_payment_declined')
+        self.assertEqual(details['smtp_password'], 'never-show')
+
+    def test_provider_opening_logs_are_atomic_and_deduplicated(self):
+        provider = FakeReservationClient(self.store)
+        offer = provider.expose({'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03'})
+        provider.remove(offer['id'])
+        provider.remove(offer['id'])
+        events = self.store.logs()
+        self.assertEqual([e['kind'] for e in events], ['opening_created','opening_removed'])
+        self.assertTrue(all(e['details']['offer_id']==offer['id'] for e in events))
+        self.assertFalse(provider.inventory()[0]['active'])
+
+    def test_disappearing_opening_records_one_removal_with_reason(self):
+        provider = FakeReservationClient(self.store)
+        offer = provider.expose({'location':'Lake','start_date':'2035-07-01',
+            'end_date':'2035-07-03','scenario':'disappears'})
+        self.assertTrue(provider.lookup_availability(offer['id'], {})['available'])
+        self.assertFalse(provider.lookup_availability(offer['id'], {})['available'])
+        provider.remove(offer['id'])
+        removals = [entry for entry in self.store.logs() if entry['kind']=='opening_removed']
+        self.assertEqual(len(removals), 1)
+        self.assertEqual(removals[0]['details'], {'offer_id':offer['id'],'reason_code':'scenario_disappeared'})
+        self.assertFalse(provider.inventory()[0]['active'])
+
+    def booking_environment(self, scenario):
+        provider = FakeReservationClient(self.store)
+        service = Service(self.store, provider)
+        dates = dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03')
+        offer = provider.expose(dict(dates, max_group_size=4, vehicle_types=['car'],
+            required_fields=['name','email','payment_reference'], scenario=scenario,
+            expires_at=self.now+3600))
+        service.create_watch(dict(dates, group_size=2,vehicle_type='car',vehicle_length=4,
+            client={'name':'Ada','email':'ada@example.test','payment_reference':'test_private_reference'}))
+        service.poll()
+        conversation = self.store.list('conversations')[0]
+        for message in self.store.list('messages'): service.deliver(message['id'])
+        event = service.reply(conversation['id'],'Please book',authorize=True,offer_id=offer['id'])
+        return provider, conversation, event
+
+    def test_agent_booking_lifecycle_logs_persist_and_replay_does_not_duplicate(self):
+        provider, conversation, event = self.booking_environment('success')
+        episode = Agent(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
+        self.assertEqual(episode['state'],'confirmed')
+        events = [e for e in self.store.logs() if e['kind'].startswith('booking_')]
+        self.assertEqual([e['kind'] for e in events], ['booking_attempted','booking_confirmed'])
+        attempt = self.store.list('attempts')[0]
+        self.assertTrue(all(e['details']['attempt_id']==attempt['id'] for e in events))
+        self.assertEqual(events[-1]['details']['booking_id'], provider.bookings()[0]['id'])
+        self.assertNotIn('test_private_reference', json.dumps(self.store.logs()))
+        Agent(Store(self.path),provider,ScriptedModel()).run(conversation['id'],event['id'])
+        self.assertEqual(len([e for e in self.store.logs() if e['kind'].startswith('booking_')]), 2)
+
+    def test_agent_failed_and_uncertain_booking_logs_do_not_claim_success(self):
+        for scenario, state, kind in [('payment_failed','payment_failed','booking_failed'),
+                                      ('technical_error','failed','booking_failed'),
+                                      ('response_lost','outcome_unknown','booking_outcome_unknown')]:
+            with self.subTest(scenario=scenario):
+                self.store.reset()
+                provider, conversation, event = self.booking_environment(scenario)
+                episode = Agent(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
+                self.assertEqual(episode['state'], state)
+                events = [e for e in self.store.logs() if e['kind'].startswith('booking_')]
+                self.assertEqual([e['kind'] for e in events], ['booking_attempted',kind])
+                self.assertIn('reason_code', events[-1]['details'])
+                self.assertNotIn('booking_confirmed', [e['kind'] for e in events])
+
+    def test_recovered_submitted_attempt_logs_unknown_once(self):
+        provider, conversation, event = self.booking_environment('success')
+        self.store.put('attempts', {'id':'interrupted','watch_id':conversation['watch_id'],
+            'conversation_id':conversation['id'],'offer_id':conversation['offer_id'],
+            'client_version':1,'status':'submitted'})
+        Agent(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
+        Agent(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
+        events = [e for e in self.store.logs() if e['kind']=='booking_outcome_unknown']
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['details']['reason_code'],'interrupted_submission')
+        self.assertEqual(provider.bookings(), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

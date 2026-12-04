@@ -5,13 +5,38 @@ public mutation can participate in a caller's transaction through ``conn``.
 Only one background worker is intended; leases recover jobs after a crash.
 """
 from contextlib import closing, contextmanager
+import hashlib
 import json
+import re
 import sqlite3
 import time
 import uuid
 
-RECORD_TABLES = ('watches', 'offers', 'clients', 'conversations', 'messages', 'attempts', 'traces', 'episodes')
+from .domain import clean_text
+
+RECORD_TABLES = ('watches', 'offers', 'clients', 'conversations', 'messages', 'attempts', 'traces', 'episodes',
+                 'daemon_logs', 'mail_receipts', 'mail_cursors')
 PROVIDER_TABLES = ('provider_offers', 'provider_bookings', 'provider_submissions')
+
+
+def _safe_log_details(value, depth=0):
+    """Keep bounded JSON diagnostics while excluding mail bodies and credentials."""
+    if depth > 6:
+        return '[truncated]'
+    if isinstance(value, dict):
+        sensitive = ('password', 'secret', 'token', 'credential', 'api_key', 'payment_reference',
+                     'authorization', 'body', 'raw', 'content', 'headers')
+        return {str(key)[:120]: '[redacted]' if any(part in str(key).lower() for part in sensitive)
+                else _safe_log_details(item, depth+1) for key, item in list(value.items())[:50]}
+    if isinstance(value, (list, tuple)):
+        return [_safe_log_details(item, depth+1) for item in value[:50]]
+    if isinstance(value, str):
+        # Payment references can also appear inside an otherwise safe diagnostic.
+        value = re.sub(r'\btest_[A-Za-z0-9_-]+', '[redacted]', value)
+        return value.encode('utf-8', errors='replace').decode()[:1000]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    raise ValueError('log details must be JSON-compatible')
 
 
 class Store:
@@ -194,6 +219,52 @@ class Store:
         """Return immutable application event history in insertion order."""
         with self.transaction() as conn:
             return [self._event(row) for row in conn.execute('SELECT * FROM events ORDER BY created_at,rowid')]
+
+    def log(self, kind, message, details=None, conn=None, key=None):
+        """Persist one daemon activity record, optionally with application state.
+
+        ``kind`` is a lowercase event name (letters/digits/underscores, 1..64).
+        ``message`` is nonempty application-owned text of at most 1000 characters;
+        never pass a raw email body or exception containing credentials here.
+        ``details`` is an optional JSON object of diagnostics: credential/mail-body
+        keys are redacted recursively, synthetic payment references are scrubbed,
+        and collection/string sizes are bounded. ``conn`` joins a transaction.
+        A nonempty stable ``key`` (<=200 characters) deduplicates retries across
+        restarts. The returned record contains id,kind,message,details,created_at.
+        """
+        if not isinstance(kind, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', kind):
+            raise ValueError('log kind must be a lowercase event name of at most 64 characters')
+        message = clean_text(message, 'log message', 1000)
+        if not message:
+            raise ValueError('log message must not be empty')
+        if details is not None and not isinstance(details, dict):
+            raise ValueError('log details must be an object')
+        if key is not None:
+            key = clean_text(key, 'log key', 200)
+            if not key:
+                raise ValueError('log key must not be empty')
+        record_id = 'log_' + (hashlib.sha256(key.encode()).hexdigest() if key else uuid.uuid4().hex)
+        with self._using(conn) as connection:
+            existing = self.get('daemon_logs', record_id, connection)
+            if existing:
+                return existing
+            record = {'id':record_id, 'kind':kind,
+                      'message':re.sub(r'\btest_[A-Za-z0-9_-]+', '[redacted]', message),
+                      'details':_safe_log_details(details or {}), 'created_at':self.clock()}
+            self.put('daemon_logs', record, connection)
+            return record
+
+    def logs(self, limit=200):
+        """Return the latest ``limit`` daemon records, oldest first in that window.
+
+        ``limit`` is an integer 1..1000 (booleans are rejected). Insertion order
+        is stable even when the injected clock gives multiple records one time.
+        """
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError('log limit must be an integer from 1 through 1000')
+        with self.transaction() as conn:
+            rows = conn.execute('SELECT data FROM daemon_logs ORDER BY rowid DESC LIMIT ?', (limit,)).fetchall()
+            return [json.loads(row['data']) for row in reversed(rows)]
 
     def reset(self):
         """Atomically remove application records, queued work and fake-provider state."""
