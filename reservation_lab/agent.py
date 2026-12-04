@@ -199,6 +199,10 @@ class Agent:
                     watch = self.store.get('watches', conversation['watch_id'], conn)
                     watch['state'] = 'outcome_unknown'
                     self.store.put('watches', watch, conn)
+                    self.store.log('booking_outcome_unknown', 'Booking outcome is unknown after an interrupted submission',
+                        {'attempt_id':uncertain['id'], 'watch_id':conversation['watch_id'],
+                         'offer_id':uncertain['offer_id'], 'reason_code':'interrupted_submission'},
+                        conn=conn, key='booking-outcome:'+uncertain['id'])
             return self._existing_attempt_stop(episode, conversation, uncertain)
         if confirmed:
             return self._existing_attempt_stop(episode, conversation, confirmed)
@@ -409,6 +413,10 @@ class Agent:
             # Freeze watch as soon as a potentially irreversible submission starts.
             watch['state'] = 'booking'
             self.store.put('watches',watch,conn)
+            self.store.log('booking_attempted', 'Attempted booking',
+                {'attempt_id':attempt['id'], 'watch_id':watch['id'],
+                 'conversation_id':conversation['id'], 'offer_id':conversation['offer_id']},
+                conn=conn, key='booking-attempted:'+attempt['id'])
         try:
             result = self.provider.make_booking(conversation['offer_id'], client['details'], attempt['id'])
             if result.get('status') not in {'confirmed','needs_information','unavailable','payment_failed','failed','outcome_unknown'}:
@@ -421,5 +429,16 @@ class Agent:
             watch = self.store.get('watches',conversation['watch_id'],conn)
             watch['state'] = 'confirmed' if result['status']=='confirmed' else 'outcome_unknown' if result['status']=='outcome_unknown' else 'active'
             self.store.put('watches',watch,conn)
+            kind = ('booking_confirmed' if result['status']=='confirmed' else
+                    'booking_outcome_unknown' if result['status']=='outcome_unknown' else 'booking_failed')
+            message = ('Made booking (simulated provider)' if result['status']=='confirmed' else
+                       'Booking outcome is unknown; confirmation requires reconciliation' if result['status']=='outcome_unknown' else
+                       'Failed booking (simulated provider)')
+            details = {'attempt_id':attempt['id'], 'watch_id':watch['id'],
+                       'conversation_id':conversation['id'], 'offer_id':conversation['offer_id'],
+                       'status':result['status'], 'reason_code':result.get('reason_code')}
+            if result.get('booking_id'):
+                details['booking_id'] = result['booking_id']
+            self.store.log(kind, message, details, conn=conn, key='booking-outcome:'+attempt['id'])
         state = 'waiting_information' if result['status']=='needs_information' else result['status']
         return result, state
