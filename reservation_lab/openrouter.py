@@ -22,6 +22,10 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 TOOL_NAMES = {'lookup_availability', 'contact_user', 'make_booking'}
 
 
+def _reject_nonfinite(value):
+    raise ValueError('Non-finite JSON value')
+
+
 class _NoRedirect(HTTPRedirectHandler):
     # An API redirect must not forward the bearer credential to another origin.
     def redirect_request(self, request, response, code, message, headers, new_url):
@@ -98,7 +102,7 @@ class OpenRouterModel:
         if len(raw) > MAX_RESPONSE_BYTES:
             raise RuntimeError('OpenRouter response exceeded the 2 MiB limit')
         try:
-            data = json.loads(raw)
+            data = json.loads(raw, parse_constant=_reject_nonfinite)
             if not isinstance(data, dict) or data.get('error'):
                 raise ValueError('Provider error')
             message = data['choices'][0]['message']

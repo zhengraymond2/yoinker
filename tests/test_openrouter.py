@@ -97,7 +97,9 @@ class OpenRouterTests(unittest.TestCase):
 
     def test_invalid_and_oversized_response_fail_safely(self):
         module=self.adapter()
-        for raw in [b'not-json',b'{}',json.dumps({'choices':[]}).encode(),b'x'*(2*1024*1024+1)]:
+        for raw in [b'not-json',b'{}',json.dumps({'choices':[]}).encode(),
+                    b'{"choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"total_tokens":NaN}}',
+                    b'x'*(2*1024*1024+1)]:
             with self.subTest(size=len(raw)),patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
                 factory.return_value.open.return_value=io.BytesIO(raw)
                 with self.assertRaises(RuntimeError): module.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
