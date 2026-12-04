@@ -1,91 +1,227 @@
-"""Loopback-only learning UI. All mutations require a per-server CSRF token.
+"""Three loopback-only routes: registration, daemon activity and administration.
 
-Use ``make_server(service, port=8000)`` for embedding or the ``web`` CLI command.
-POST endpoints accept JSON objects (X-CSRF-Token header) or ordinary HTML forms
-(hidden csrf field). Domain and service validation remain authoritative.
+Use ``make_server(service, port=8000)`` or the web CLI. ``/home`` is the user
+flow; ``/log`` shows activity and ``/admin/watches`` contains operator controls. All POST mutations require a CSRF
+token, and domain/service validation remains authoritative. Replies arrive by
+email; this module does not render an inbox or a local reply form.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import secrets
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 
 MAX_BODY = 65536
+DEFAULT_EMAIL = 'rwen6228@gmail.com'
+UNCONFIGURED_MAIL = {'mode':'unconfigured','configured':False,
+                     'reason':'SMTP and IMAP credentials have not been configured.'}
 
 
 def _e(value):
     return escape(str(value), quote=True)
 
 
-def _details(value):
-    return '<details><summary>Inspect data</summary><pre>' + _e(json.dumps(value, indent=2)) + '</pre></details>'
+def _details(value, title='Inspect data'):
+    return '<details><summary>' + _e(title) + '</summary><pre>' + _e(json.dumps(value, indent=2)) + '</pre></details>'
 
 
 def _input(name, label, value='', kind='text', extra=''):
     return f'<label>{_e(label)}<input type="{_e(kind)}" name="{_e(name)}" value="{_e(value)}" {extra}></label>'
 
 
-def render(service, csrf_token, notice=''):
-    """Render an escaped snapshot with watch, provider, inbox and history controls."""
-    state = service.snapshot()
-    csrf = f'<input type="hidden" name="csrf" value="{_e(csrf_token)}">'
+def _form(csrf, action, contents):
+    return f'<form method="post" action="{action}">{csrf}{contents}</form>'
+
+
+def _mail_notice(mail, operator=False):
+    # Web and worker processes may have different flags/environments. Only a
+    # fresh worker heartbeat describes the transport the daemon is actually using.
+    configured_mode = mail.get('configured_mode',mail.get('mode','unconfigured'))
+    daemon_mode = mail.get('daemon_mode')
+    last_seen = mail.get('daemon_last_seen')
+    fresh = mail.get('daemon_fresh') is True
+    style = 'warning'
+    if fresh and daemon_mode == 'simulated':
+        text = 'Daemon is running in simulated email mode. No real email is sent.'
+    elif fresh and daemon_mode == 'real':
+        text = 'Daemon is running with real email transport. SMTP acceptance is recorded for each sent message.'
+        style = 'connected'
+    elif fresh and daemon_mode == 'unconfigured':
+        text = 'Daemon is running; email is not configured. Notifications remain queued.'
+    elif last_seen is not None or daemon_mode is not None:
+        text = 'Daemon status is stale; current email delivery status is unknown. Check that the worker is running.'
+    else:
+        text = 'Daemon has not been observed. Start the worker to send notifications and process email replies.'
+    extra = ''
+    if operator:
+        configured_label = {'real':'real SMTP/IMAP','simulated':'simulated email (offline)',
+                            'unconfigured':'unconfigured'}.get(configured_mode,'unconfigured')
+        extra = '<p class="muted">Web configuration: ' + _e(configured_label) + '. Configuration does not prove delivery.</p>'
+        if last_seen is not None:
+            extra += '<p class="muted">Last daemon heartbeat: ' + _e(_timestamp(last_seen)) + '.</p>'
+        if (fresh and daemon_mode == 'unconfigured') or (not fresh and configured_mode == 'unconfigured'):
+            extra += '<p class="muted">Configure the mailbox locally using the README email setup, then restart the worker.</p>'
+    return f'<aside class="notice {style}"><p>{_e(text)}</p>' + extra + '</aside>'
+
+
+def _home(state, csrf):
     start = date.today() + timedelta(days=7)
     end = start + timedelta(days=2)
-    def form(action, contents):
-        return f'<form method="post" action="{action}">{csrf}{contents}</form>'
-    watch_form = ''.join([
+    fields = ''.join([
         _input('location','Location','Pine Lake',extra='required maxlength="120"'),
-        _input('start_date','Arrival date',start.isoformat(),'date','required'),
-        _input('end_date','Departure date',end.isoformat(),'date','required'),
-        _input('group_size','People',2,'number','min="1" max="20" required'),
-        '<label>Vehicle<select name="vehicle_type"><option>tent</option><option>car</option><option>rv</option></select></label>',
+        '<div class="form-row">' + _input('start_date','Arrival',start.isoformat(),'date','required')
+        + _input('end_date','Departure',end.isoformat(),'date','required') + '</div>',
+        '<div class="form-row">' + _input('group_size','Guests',2,'number','min="1" max="20" required')
+        + '<label>Vehicle<select name="vehicle_type"><option value="car">Car</option><option value="rv">RV</option><option value="tent">Tent</option></select></label></div>',
         _input('vehicle_length','Vehicle length (feet)',0,'number','min="0" max="60"'),
-        _input('name','Client name','Sam Learner'), _input('email','Email','sam@example.test','email'),
-        _input('payment_reference','Synthetic payment reference','test_ok'),
-        '<label>Other preferences<textarea name="preferences" maxlength="1000"></textarea></label>',
+        '<div class="form-row">' + _input('name','Your name','',extra='maxlength="120" autocomplete="name"')
+        + _input('email','Email for notifications',DEFAULT_EMAIL,'email','required maxlength="254" autocomplete="email"') + '</div>',
+        '<label>Other preferences<textarea name="preferences" maxlength="1000" placeholder="Anything else we should know?"></textarea></label>',
+        '<details class="optional"><summary>Other known details</summary><div class="optional-fields">'
+        + _input('phone','Phone (optional)','',extra='maxlength="40" autocomplete="tel"')
+        + _input('arrival_time','Expected arrival time (optional)','','time')
+        + _input('payment_reference','Synthetic payment reference','test_ok',extra='maxlength="81"')
+        + '<small>Reservations and payments are simulated. Use a test_ reference only.</small></div></details>',
         '<button>Create watch</button>'
     ])
+    clients = {c['id']:c.get('details',{}) for c in state['clients']}
+    cards = []
+    for watch in reversed(state['watches']):
+        if watch.get('state') == 'deleted':
+            continue
+        client = clients.get(watch.get('client_id'),{})
+        status = watch.get('state','active').replace('_',' ')
+        size = client.get('group_size',watch.get('group_size',''))
+        vehicle = client.get('vehicle_type',watch.get('vehicle_type','')).upper()
+        cards.append('<article class="watch"><div class="card-heading"><h3>' + _e(watch['location'])
+            + '</h3><span class="badge">' + _e(status) + '</span></div><p>'
+            + _e(watch.get('start_date')) + ' → ' + _e(watch.get('end_date')) + '</p><p class="muted">'
+            + _e(size) + ' guests · ' + _e(vehicle) + '</p><p class="email">Updates to '
+            + _e(client.get('email','No email supplied')) + '</p></article>')
+    watches = ''.join(cards) or '<div class="empty"><h3>Your next trip starts here</h3><p>Create a watch and we will email you when a matching opening appears.</p></div>'
+    return _mail_notice(state.get('mail',UNCONFIGURED_MAIL)) + '<div class="home-grid"><section class="panel"><h2>Create a reservation watch</h2><p class="muted">Tell us what you are looking for. We will watch for an opening and email you.</p>' + _form(csrf,'/watches',fields) + '</section><section class="watch-list"><div class="section-heading"><h2>Your watches</h2><span class="count">' + str(len(cards)) + '</span></div>' + watches + '<p class="muted small">Reservation inventory and bookings are simulated in this learning project.</p></section></div>'
+
+
+def _timestamp(value):
+    try:
+        return datetime.fromtimestamp(value,timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+    except (ValueError,TypeError,OverflowError,OSError):
+        return 'Unknown time'
+
+
+def _diagnostic_summary(records):
+    # An allowlist prevents nested client details, serialized model history,
+    # message bodies and transport credentials from leaking into the log HTML.
+    fields = {'id','watch_id','offer_id','conversation_id','episode_id','event_id',
+              'kind','name','status','state','reason_code','tool_calls','budget',
+              'attempts','sequence','created_at','started_at','ended_at','updated_at',
+              'available_at','lease_until','seconds','model_seconds','booking_id'}
+    result_fields = {'status','reason_code','offer_id','booking_id','available',
+                     'compatible','missing_fields','required_fields','retryable'}
+    summaries = []
+    for record in records:
+        summary = {key:value for key,value in record.items() if key in fields}
+        if isinstance(record.get('result'),dict):
+            summary['result'] = {key:value for key,value in record['result'].items() if key in result_fields}
+        summaries.append(summary)
+    return summaries
+
+
+def _log(state, csrf):
+    events = []
+    for entry in reversed(state.get('daemon_logs',[])):
+        kind = entry.get('kind','event')
+        events.append('<li class="log-entry"><div class="log-meta"><time>' + _e(_timestamp(entry.get('created_at')))
+            + '</time><span class="event-kind">' + _e(kind.replace('_',' ')) + '</span></div><p>'
+            + _e(entry.get('message','')) + '</p>' + (_details(entry['details'],'Event details') if entry.get('details') else '') + '</li>')
+    activity = '<ol class="activity">' + ''.join(events) + '</ol>' if events else '<div class="empty"><p>No daemon activity yet. Create a watch, expose a matching opening in Admin, and keep the worker running.</p></div>'
+    resume_forms = []
+    for conversation in state['conversations']:
+        watch = next((w for w in state['watches'] if w['id']==conversation['watch_id']),None)
+        if watch and watch.get('state') != 'deleted' and conversation.get('state') in {'budget_exhausted','model_error','model_unconfigured','stopped'}:
+            resume_forms.append(_form(csrf,'/resume','<input type="hidden" name="conversation_id" value="' + _e(conversation['id']) + '"><p>'
+                + _e(conversation['state'].replace('_',' ')) + ' · conversation <code>' + _e(conversation['id']) + '</code></p><button class="quiet">Resume episode</button>'))
+    diagnostics = ''.join(_details(_diagnostic_summary(state[key]),label) for label,key in [('Booking attempts','attempts'),('Agent episodes','episodes'),('Tool traces','traces'),('Durable jobs','jobs'),('Event history','events'),('Provider booking truth','provider_bookings')])
+    return _mail_notice(state.get('mail',UNCONFIGURED_MAIL),operator=True) + '<section class="panel"><div class="section-heading"><h2>Daemon activity</h2><a class="button quiet" href="/log">Refresh log</a></div><p class="muted small">Newest first · UTC · Queued email is pending. Sent email was accepted by SMTP; it is not a guarantee of inbox delivery.</p>' + activity + '</section><details class="operator-section"><summary>State, tool traces and recovery</summary><p class="muted small">Summaries omit client details, email bodies and model history.</p><p><a href="/api/state">Inspect raw JSON state</a> · <a href="/api/log">Inspect JSON log</a></p>' + ''.join(resume_forms) + diagnostics + '</details>'
+
+
+def _delete_button(csrf, action, key, value, label, disabled=False):
+    return _form(csrf,action,'<input type="hidden" name="' + key + '" value="' + _e(value)
+        + '"><button class="trash" aria-label="' + _e(label) + '" title="' + _e(label) + '"'
+        + (' disabled' if disabled else '') + '><span aria-hidden="true">×</span></button>')
+
+
+def _admin(state, csrf):
+    start = date.today() + timedelta(days=7)
+    end = start + timedelta(days=2)
     offer_form = ''.join([
         _input('location','Location','Pine Lake',extra='required'),
-        _input('start_date','Arrival date',start.isoformat(),'date','required'),
-        _input('end_date','Departure date',end.isoformat(),'date','required'),
-        _input('max_group_size','Maximum people',4,'number','min="1" max="20"'),
+        '<div class="form-row">' + _input('start_date','Arrival',start.isoformat(),'date','required')
+        + _input('end_date','Departure',end.isoformat(),'date','required') + '</div>',
+        '<div class="form-row">' + _input('max_group_size','Maximum guests',4,'number','min="1" max="20"')
+        + _input('max_vehicle_length','Maximum vehicle length (feet)',25,'number','min="0" max="60"') + '</div>',
         _input('vehicle_types','Allowed vehicles (comma separated)','tent,car,rv'),
-        _input('max_vehicle_length','Maximum vehicle length (feet)',25,'number','min="0" max="60"'),
         _input('required_fields','Vendor-required client fields','name,email,payment_reference'),
         _input('expires_after','Expires after (seconds)',3600,'number','min="1" max="31536000"'),
-        '<label>Deterministic scenario<select name="scenario">' + ''.join(f'<option>{s}</option>' for s in
+        '<label>Scenario<select name="scenario">' + ''.join(f'<option>{scenario}</option>' for scenario in
             ['success','unavailable','incompatible','missing_information','payment_failed','disappears','technical_error','response_lost']) + '</select></label>',
         '<button>Expose opening</button>'
     ])
-    watches = ''.join(f'<article><h3>{_e(w["location"])}</h3><p>{_e(w.get("start_date"))} → {_e(w.get("end_date"))} · {_e(w.get("state"))}</p>{_details(w)}</article>' for w in state['watches']) or '<p>No watches yet.</p>'
-    inventory = ''.join(f'<article><h3>{_e(o.get("location"))}</h3><p>{_e(o.get("start_date"))} → {_e(o.get("end_date"))}</p>{_details(o)}' + form('/offers/remove',f'<input type="hidden" name="offer_id" value="{_e(o["id"])}"><button class="quiet">Remove opening</button>') + '</article>' for o in state['inventory']) or '<p>No provider openings.</p>'
-    conversations = []
-    for c in state['conversations']:
-        messages = [m for m in state['messages'] if m['conversation_id']==c['id']]
-        thread = ''.join(f'<div class="message {_e(m.get("status"))}"><span class="badge">{_e(m.get("status", "")).title()} · {_e(m.get("direction"))}</span><p>{_e(m.get("body"))}</p></div>' for m in messages)
-        watch = next(w for w in state['watches'] if w['id']==c['watch_id'])
-        read_only = watch.get('state') in {'booking','confirmed','outcome_unknown'}
-        edit_fields = '<p class="notice">This watch has a submitted or completed booking. Follow-up replies are read-only; details and authorization are preserved.</p>' if read_only else (
-            '<label>Changed client details (JSON object, optional)<textarea name="client_updates" placeholder=\'{"phone":"+1 555 010 0123"}\'></textarea></label>'
-            '<label class="check"><input type="checkbox" name="authorize" value="true">Authorize booking this offer using the current details</label>'
-            '<small>Text alone, including “book it,” does not authorize a reservation. Leaving this unchecked revokes earlier authorization. Editing details requires fresh authorization and validation.</small>')
-        reply_form = form('/reply',f'<input type="hidden" name="conversation_id" value="{_e(c["id"])}"><input type="hidden" name="offer_id" value="{_e(c["offer_id"])}">'
-            '<label>Your reply<textarea name="text" required maxlength="5000" placeholder="Ask a question or provide the missing information"></textarea></label>'
-            + edit_fields + '<button>Send local reply</button>')
-        resume = form('/resume',f'<input type="hidden" name="conversation_id" value="{_e(c["id"])}"><button class="quiet">Resume recoverable episode</button>')
-        conversations.append(f'<article><h3>Thread <code>{_e(c["id"])}</code></h3><p>Conversation: <strong>{_e(c.get("state"))}</strong> · selected offer <code>{_e(c["offer_id"])}</code></p>{thread}{reply_form}{resume}{_details(c)}</article>')
-    history = ''.join(f'<article><h3>{_e(label)}</h3>{_details(state[key])}</article>' for label,key in
-        [('Booking attempts','attempts'),('Agent episodes','episodes'),('Tool traces','traces'),('Event history','events'),('Durable jobs','jobs'),('Provider booking truth','provider_bookings'),('Client details','clients'),('Selected offer snapshots','offers')])
-    return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reservation Lab</title><style>' + CSS + '</style></head><body><header><p class="eyebrow">LOCAL AGENT LEARNING PROJECT</p><h1>Reservation Lab</h1><p>Simulated provider · Simulated email · No real purchases</p><nav><a href="#watches">Watches</a><a href="#inventory">Provider</a><a href="#inbox">Inbox</a><a href="#history">History & traces</a><a href="/api/state">JSON state</a></nav></header><main>' + (f'<p class="notice">{_e(notice)}</p>' if notice else '') + '<p class="notice">Keep one worker running. Queued messages remain pending until the worker marks them Delivered. Refresh this page to see updates.</p><section id="watches"><h2>Reservation watches</h2><div class="grid"><article><h3>Create a watch</h3>' + form('/watches',watch_form) + '</article><div>' + watches + '</div></div></section><section id="inventory"><h2>Fake provider controls</h2><div class="grid"><article><h3>Expose an opening</h3>' + form('/offers',offer_form) + '</article><div>' + inventory + '</div></div></section><section id="inbox"><h2>Local inbox</h2><p><span class="badge queued">Queued</span> = outbox pending worker delivery. <span class="badge delivered">Delivered</span> = visible simulated email. <span class="badge">Received</span> = your local reply.</p>' + (''.join(conversations) or '<p>No threads yet. Create a watch and expose a matching opening, then let the worker poll.</p>') + '</section><section id="history"><h2>State, events & tool traces</h2><div class="grid">' + history + '</div></section><section><h2>Reset this learning environment</h2><p>Clears all watches, messages, jobs, traces, provider inventory and bookings. Stop the worker before resetting.</p>' + form('/reset','<label class="check"><input type="checkbox" name="confirm" value="true" required>Clear this local database</label><button class="quiet">Reset scenario</button>') + '</section></main><footer>Use synthetic payment references beginning with test_. The worker uses a real tool-calling model only when configured; --scripted is a software demonstration.</footer></body></html>'
+    clients = {client['id']:client.get('details',{}) for client in state['clients']}
+    watch_rows = []
+    for watch in reversed(state['watches']):
+        if watch.get('state') == 'deleted':
+            continue
+        client = clients.get(watch.get('client_id'),{})
+        watch_rows.append('<tr><td><strong>' + _e(watch['location']) + '</strong><small class="record-id">'
+            + _e(watch['id']) + '</small></td><td>' + _e(watch.get('start_date')) + '<br>'
+            + _e(watch.get('end_date')) + '</td><td>' + _e(client.get('group_size',watch.get('group_size','')))
+            + '</td><td>' + _e(client.get('email','No email')) + '</td><td><span class="badge">'
+            + _e(watch.get('state','active').replace('_',' ').title()) + '</span></td><td>'
+            + _delete_button(csrf,'/watches/delete','watch_id',watch['id'],'Delete watch for '+watch['location']) + '</td></tr>')
+    watches = '<div class="table-scroll"><table><thead><tr><th>Location / watch ID</th><th>Dates</th><th>Guests</th><th>Email</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>' + ''.join(watch_rows) + '</tbody></table></div>' if watch_rows else '<p class="muted">No watches. Register one on Home.</p>'
+    opening_rows = []
+    for offer in reversed(state['inventory']):
+        active = bool(offer.get('active'))
+        opening_rows.append('<tr><td><strong>' + _e(offer.get('location')) + '</strong><small class="record-id">'
+            + _e(offer['id']) + '</small></td><td>' + _e(offer.get('start_date')) + '<br>'
+            + _e(offer.get('end_date')) + '</td><td>' + _e(offer.get('max_group_size','')) + ' guests · '
+            + _e(', '.join(offer.get('vehicle_types',[]))) + '</td><td><span class="badge">'
+            + ('Active' if active else 'Removed') + '</span></td><td>'
+            + _delete_button(csrf,'/offers/remove','offer_id',offer['id'],'Remove opening for '+str(offer.get('location','')),disabled=not active) + '</td></tr>')
+    inventory = '<div class="table-scroll"><table><thead><tr><th>Location / offer ID</th><th>Dates</th><th>Limits</th><th>State</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>' + ''.join(opening_rows) + '</tbody></table></div>' if opening_rows else '<p class="muted">No openings yet.</p>'
+    return '<section class="panel"><h2>Reservation watches</h2><p class="muted small">Deleting a watch stops future polling and queued reservation work. Historical records remain available in diagnostics.</p>' + watches + '</section><section class="panel"><h2>Fake provider openings</h2><p class="muted small">Inventory and bookings remain simulated. The × button removes availability.</p>' + inventory + '</section><section class="panel"><h2>Create an opening</h2><p class="muted">Fake provider control: expose an opening matching a watch to exercise polling and email.</p>' + _form(csrf,'/offers',offer_form) + '</section><details class="operator-section"><summary>Reset learning environment</summary><p>Stop the worker first. This clears watches, email records, logs, jobs and fake provider bookings.</p>' + _form(csrf,'/reset','<label class="check"><input type="checkbox" name="confirm" value="true" required>Clear this local database</label><button class="quiet">Reset scenario</button>') + '</details>'
 
 
-CSS = '''
-:root{font:15px/1.55 system-ui,sans-serif;color:#23333d;background:#f4f6f3}*{box-sizing:border-box}body{margin:0}header,main,footer{max-width:1150px;margin:auto;padding:28px}header{padding-top:48px}h1{font-size:42px;letter-spacing:-1.8px;margin:4px 0}h2{font-size:25px;margin-top:36px}h3{font-size:17px;margin-top:0}.eyebrow{font-size:11px;letter-spacing:2px;color:#367260}nav{display:flex;gap:20px;flex-wrap:wrap;margin-top:22px}a{color:#276858}article{background:white;border:1px solid #dce4dd;border-radius:12px;padding:22px;margin-bottom:16px;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}form{display:grid;gap:12px}label{display:grid;gap:5px;color:#42544b;font-size:13px}input,select,textarea{font:inherit;border:1px solid #cbd7cd;border-radius:6px;padding:9px;width:100%;background:#fcfdfb}textarea{min-height:70px;resize:vertical}button{font:inherit;padding:10px 16px;background:#285f4f;border:0;border-radius:7px;color:white;cursor:pointer;justify-self:start;margin-top:4px}.quiet{background:#e6ece8;color:#315347}.check{display:flex;align-items:center;gap:8px}.check input{width:auto}.message{padding:12px 14px;background:#f2f5f2;border-radius:8px;margin:12px 0}.message p{white-space:pre-wrap;margin:8px 0}.badge{font-size:11px;border-radius:20px;background:#e7eaf0;padding:4px 8px}.queued,.queued .badge{background:#fff0cc}.delivered,.delivered .badge{background:#ddf0e2}small{color:#718176}pre{font:12px/1.5 ui-monospace,monospace;overflow:auto;max-height:420px;background:#f3f5f2;padding:12px}summary{cursor:pointer;font-size:13px;color:#4c7363;margin:12px 0}.notice{padding:13px 18px;background:#e7eee4;border-radius:8px}footer{font-size:12px;color:#607364}@media(max-width:750px){.grid{grid-template-columns:1fr}header,main,footer{padding:20px}h1{font-size:34px}}
-'''
+def render(service, csrf_token, notice='', page='home'):
+    """Render ``home``, ``log`` or ``admin/watches`` without embedding raw mail.
+
+    Inputs are escaped before output. Diagnostics are allowlisted summaries;
+    raw state requires explicitly opening the local ``/api/state`` endpoint.
+    """
+    pages = {'home':('Reservation watches','PLAN YOUR NEXT TRIP','Watch for your next opening.',
+                     'Set your dates and preferences. The next step arrives in your email.'),
+             'log':('Daemon log','WORKER & DELIVERY STATUS','What is the daemon doing?',
+                    'Watch creation, polling, email and booking activity in one place.'),
+             'admin/watches':('Administration','WATCHES & FAKE INVENTORY','Manage watches and openings.',
+                              'Create test availability and manage the watches the daemon is following.')}
+    if page not in pages:
+        raise ValueError('Unknown page')
+    title, eyebrow, heading, subtitle = pages[page]
+    state = service.snapshot()
+    csrf = f'<input type="hidden" name="csrf" value="{_e(csrf_token)}">'
+    content = {'home':_home,'log':_log,'admin/watches':_admin}[page](state,csrf)
+    nav = ''.join('<a class="' + ('selected' if page==name else '') + '" href="/' + name + '">' + label + '</a>'
+                  for name,label in [('home','Home'),('log','Activity'),('admin/watches','Admin')])
+    return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + _e(title) + ' · Reservation Lab</title><style>' + CSS + '</style></head><body><header><a class="brand" href="/home"><span class="brand-mark">R</span>Reservation Lab</a><nav>' + nav + '</nav></header><main><div class="hero"><p class="eyebrow">' + _e(eyebrow) + '</p><h1>' + _e(heading) + '</h1><p>' + _e(subtitle) + '</p></div>' + (f'<aside class="notice"><p>{_e(notice)}</p></aside>' if notice else '') + content + '</main><footer>Local learning project · Simulated reservation provider · No real purchases</footer></body></html>'
+
+
+CSS = """
+:root{font:15px/1.55 system-ui,sans-serif;color:#23382f;background:#f7f8f4}*{box-sizing:border-box}body{margin:0}header,main,footer{max-width:1120px;margin:auto;padding:24px}header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e1e7dc}.brand{display:flex;align-items:center;gap:10px;font-weight:650;text-decoration:none;color:#23382f}.brand-mark{display:grid;place-items:center;width:31px;height:31px;border-radius:9px;background:#315e49;color:white;font-family:Georgia,serif}nav{display:flex;gap:8px}nav a{font-size:13px;padding:7px 13px;border-radius:8px;text-decoration:none;color:#637368}nav a.selected{background:#e4ebdf;color:#284b39}.hero{padding:20px 0 24px}.eyebrow{font-size:10px;letter-spacing:1.8px;color:#63806c;font-weight:650}h1{font:42px/1.15 Georgia,serif;letter-spacing:-1px;margin:8px 0 12px}h2{font-size:19px;letter-spacing:-.25px;margin:0 0 8px}h3{font-size:16px;margin:0}.hero>p:last-child{color:#6e7e72;margin:0}.home-grid{display:grid;grid-template-columns:1.1fr 1fr;gap:28px;align-items:start}.panel,.watch,.inventory{background:white;border:1px solid #e0e7dc;border-radius:12px;padding:25px;margin-bottom:18px;overflow-wrap:anywhere}.watch-list{padding-top:5px}.watch{padding:22px}.card-heading,.section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.section-heading h2{margin:0}.count{display:inline-grid;place-items:center;background:#e6ecdf;width:25px;height:25px;border-radius:50%;font-size:12px}.badge{display:inline-block;font-size:10px;letter-spacing:.3px;text-transform:uppercase;border-radius:12px;background:#eaf0e5;padding:4px 9px;color:#486044}.muted{color:#778477}.small,small{font-size:12px;color:#7a877c}.email{font-size:13px;color:#526952}form{display:grid;gap:14px;margin-top:20px}label{display:grid;gap:6px;color:#4b6050;font-size:12px;font-weight:550}.form-row{display:grid;grid-template-columns:1fr 1fr;gap:14px}input,select,textarea{min-width:0;width:100%;font:14px system-ui,sans-serif;color:#25392d;border:1px solid #d5dfd0;border-radius:7px;background:#fdfefa;padding:11px 12px}input:focus,select:focus,textarea:focus{outline:2px solid #b9ceb4;outline-offset:1px}textarea{min-height:85px;resize:vertical}button,.button{font:13px system-ui,sans-serif;background:#315e49;color:white;border:0;border-radius:7px;padding:11px 17px;cursor:pointer;justify-self:start;text-decoration:none}form>button{margin-top:5px}a{color:#315e49}.quiet{background:#eaf0e5;color:#395a40}.notice{background:#eef2e9;border:1px solid #e0e8d8;border-radius:9px;padding:14px 18px;margin-bottom:24px;font-size:13px}.notice p{margin:0}.notice p+p{margin-top:6px}.notice.warning{background:#fff7e6;border-color:#efe1bd;color:#77602c}.notice.connected{background:#edf4e9}.empty{padding:35px 20px;border:1px dashed #d4dfcf;border-radius:12px;text-align:center;color:#82907d}.empty h3{color:#6a7e65}.optional{font-size:12px}.optional-fields{display:grid;gap:12px;padding-top:15px}summary{cursor:pointer;color:#526c4b}pre{font:11px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f5ee;border-radius:7px;padding:13px;max-height:400px;overflow:auto}code{font-size:12px}.operator-section{border:1px solid #dce5d6;border-radius:10px;padding:20px;margin:20px 0;background:#fcfdf9}.operator-section>summary{font-size:14px;font-weight:600}.operator-section[open]>summary{margin-bottom:20px}.activity{list-style:none;padding:0;margin:5px 0}.log-entry{border-top:1px solid #edf0e8;padding:16px 0}.log-entry>p{margin:6px 0;font-size:14px}.log-meta{display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:10px;color:#87917f}.event-kind{text-transform:uppercase;letter-spacing:.4px;color:#6c815f}.log-entry details{font-size:11px}.table-scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:12px;text-align:left}th,td{padding:12px 10px;border-bottom:1px solid #edf0e8;vertical-align:middle}th{color:#809079;font-size:10px;text-transform:uppercase;letter-spacing:.4px}.record-id{display:block;font:10px ui-monospace,monospace;color:#8a9583;max-width:180px;overflow-wrap:anywhere}td form{margin:0}.trash{padding:2px 9px;font-size:22px;line-height:1.3;background:#f5e9e4;color:#8e5447}.trash:disabled{opacity:.35;cursor:default}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.check{display:flex;align-items:center;gap:10px}.check input{width:auto}footer{font-size:11px;color:#8b9487;padding-top:36px}@media(max-width:760px){header,main,footer{padding:18px}.home-grid{grid-template-columns:1fr;gap:16px}h1{font-size:34px}.panel{padding:20px}.form-row{grid-template-columns:1fr}.brand{font-size:13px}nav a{padding:7px 9px}}
+"""
 
 
 def make_server(service, host='127.0.0.1', port=8000):
@@ -127,11 +263,24 @@ def make_server(service, host='127.0.0.1', port=8000):
                 return False
             return True
 
+        def redirect(self, destination):
+            self.send_response(303)
+            self.send_header('Location',destination)
+            self.send_header('Content-Length','0')
+            self.send_header('Cache-Control','no-store')
+            self.end_headers()
+
         def do_GET(self):
             if not self.trusted_authority():
                 return
             if self.path == '/':
-                self.send(200,render(service,self.server.csrf_token))
+                self.redirect('/home')
+            elif self.path in {'/home', '/log', '/admin/watches'}:
+                self.send(200,render(service,self.server.csrf_token,page=self.path[1:]))
+            elif self.path == '/api/log':
+                state = service.snapshot()
+                self.send(200,json.dumps({'events':list(reversed(state.get('daemon_logs',[]))),
+                    'mail':state.get('mail',UNCONFIGURED_MAIL)}),'application/json')
             elif self.path == '/api/state':
                 self.send(200,json.dumps(service.snapshot(),indent=2),'application/json')
             else:
@@ -163,23 +312,23 @@ def make_server(service, host='127.0.0.1', port=8000):
                     self.send(403,'Missing or invalid CSRF token')
                     return
                 self.mutate(self.path,data,is_json)
-                self.send_response(303)
-                self.send_header('Location','/')
-                self.send_header('Content-Length','0')
-                self.end_headers()
+                self.redirect('/home' if self.path == '/watches' else '/admin/watches' if self.path in {'/offers','/offers/remove','/watches/delete','/reset'} else '/log')
             except (ValueError,TypeError,KeyError,UnicodeError,json.JSONDecodeError) as exc:
                 self.send(400,'Invalid input: ' + _e(str(exc)))
 
         def mutate(self,path,data,is_json):
             if path == '/watches':
                 if not is_json:
-                    client = {key:data.pop(key) for key in ['name','email','payment_reference'] if data.get(key)}
-                    for key in ['name','email','payment_reference']:
+                    client = {key:data.pop(key) for key in ['name','email','phone','arrival_time','payment_reference'] if data.get(key)}
+                    for key in ['name','email','phone','arrival_time','payment_reference']:
                         data.pop(key,None)
                     data['client'] = client
                     data['group_size'] = int(data['group_size'])
                     data['vehicle_length'] = int(data['vehicle_length'])
                 service.create_watch(data)
+            elif path == '/watches/delete':
+                self.only(data,{'watch_id'})
+                service.delete_watch(data['watch_id'])
             elif path == '/offers':
                 if not is_json:
                     data['max_group_size'] = int(data['max_group_size'])

@@ -1,54 +1,112 @@
 # Reservation Lab
 
-A small Python learning project: SQLite holds durable jobs and state, one worker polls reservation watches and delivers simulated email, and local inbox replies start bounded agent episodes. A real tool-calling OpenAI model chooses among exactly three tools when configured. Booking constraints and duplicate-submission protection remain ordinary Python code.
+A small Python learning project with three routes: `/home` registers reservation watches, `/log` shows daemon activity, and `/admin/watches` manages watches and fake openings. One worker polls simulated reservation inventory, sends real email through SMTP, and reads threaded replies through IMAP. Replies start bounded agent episodes with exactly three tools. SQLite stores state and durable work; booking constraints and duplicate-submission protection remain ordinary Python code.
 
-**All providers, inventory, reservations and email transport are simulated. No purchases or real email occur.** Synthetic payment references beginning with `test_` are the only supported payment input. The optional scripted runner exercises application software; it is not evidence of LLM quality.
+**Reservation providers, inventory, bookings and payments are simulated. Email is real when configured. No purchases occur.** Only synthetic `test_` payment references are accepted. The scripted model and simulated email transport are explicit offline modes, not evidence of LLM quality. `rwen6228@gmail.com` is the prefilled watch recipient; each watch can use a different user email. The application sends and receives through its separate mailbox, `yoinker.reservations@gmail.com`.
 
 ## Start locally
 
-Requires Python 3.11 or newer. The offline app and tests use the standard library.
+Requires Python 3.11 or newer. SMTP/IMAP, the web app, SQLite and software tests use the standard library.
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
+cp .env.example .env
+```
+
+Set up the application mailbox once, outside this project:
+
+1. Sign in to `yoinker.reservations@gmail.com`, enable [Google 2-Step Verification](https://support.google.com/accounts/answer/185839), and create a [Gmail App Password](https://support.google.com/accounts/answer/185833).
+2. Edit the ignored local `.env` file. Set `MAIL_USER` and `MAIL_FROM` to `yoinker.reservations@gmail.com`, then set `MAIL_PASSWORD` to that mailbox's 16-character app password without grouping spaces. Use an app password, not your normal Google password. Keep it local; do not paste it into chat or commit it.
+3. Optionally run `python -m reservation_lab mail-check` to authenticate SMTP/IMAP without sending or reading messages. Start the app and one worker from this project directory, using the same database path:
+
+```sh
 python -m reservation_lab --db lab.sqlite init --demo
 python -m reservation_lab --db lab.sqlite web --port 8000
 ```
 
-In a second terminal, from this directory:
+In a second terminal:
 
 ```sh
 source .venv/bin/activate
-python -m reservation_lab --db lab.sqlite worker --scripted
+python -m reservation_lab --db lab.sqlite worker
 ```
 
-Open [the local app](http://127.0.0.1:8000). The demo has one watch and matching opening. Wait for the worker to create and deliver a notification, then refresh. Reply in that thread and check **Authorize booking this offer using the current details**. The worker runs a clearly labelled offline episode, records tool traces and creates a simulated booking. An ordinary “book it” reply without the checkbox asks for explicit authorization. No model credentials are required for this demonstration.
+The CLI loads `.env`; explicitly exported environment variables take precedence. `init --demo` requires an empty environment; omit it if using an existing database. Opening an existing database preserves watches, messages and attempts. The exact legacy demo recipient `sam@example.test` is migrated to `rwen6228@gmail.com`; historical simulated mail is never presented as real delivery.
 
-To run the actual model instead, stop the scripted worker and install/configure the optional SDK:
+Open [Home](http://127.0.0.1:8000/home) to register a watch, [Activity](http://127.0.0.1:8000/log) to inspect the daemon, and [Admin](http://127.0.0.1:8000/admin/watches) to create/list/remove fake openings or list/delete watches. `/` redirects to `/home`. The home page contains registration and watch status, without an inbox or provider controls. Navigation is Home / Activity / Admin, with administration consolidated at `/admin/watches`. Email replies belong in your normal mail client. Refresh the daemon log to see new entries. Mail status separates the web process's configured transport from the daemon's actual mode, recorded with a durable heartbeat. A fresh heartbeat reports real, simulated or unconfigured daemon transport. An absent heartbeat means the daemon has not been observed; a heartbeat older than 600 seconds is stale and current delivery status is unknown. Configuration alone is not evidence of email delivery, and a worker started with `--simulated-email` is always labelled simulated even when the web process has real credentials.
+
+Missing mail credentials leave notifications **queued**, with a visible unconfigured status. They are not silently simulated or marked sent. `sent` means the configured SMTP server accepted the message; it does not prove inbox delivery. Check spam or mailbox filters if SMTP accepted it but you cannot find it. A timeout after submission can leave delivery **unknown**; the worker will not blindly send it again.
+
+### Model configuration
+
+The default worker uses a real tool-calling model only when configured:
 
 ```sh
 python -m pip install -e '.[model]'
-export OPENAI_API_KEY='your-key'
+# Set OPENAI_API_KEY locally in .env or export it in this terminal.
 export OPENAI_MODEL='gpt-4.1-mini'
 python -m reservation_lab --db lab.sqlite worker --tool-budget 8
 ```
 
-Choose a tool-calling model available to your account. Real model calls may incur API charges. Without a key, the worker still polls and delivers simulated mail; reply episodes explicitly wait in `model_unconfigured`. After configuration, use the thread's resume button. Run **one worker** per database. Web and worker must use the same database path. `Ctrl-C` stops either process.
+Choose a tool-calling model available to your account. Real model calls may incur API charges. Without a model key, ordinary polling and real email notifications continue; reply episodes wait in `model_unconfigured`. After configuration, resume that episode from `/log` → **State, tool traces and recovery**.
+
+To exercise the software without a real model, use `worker --scripted`. That changes the **model only**: configured real mail is still real. To explicitly simulate both model and email, use:
+
+```sh
+python -m reservation_lab --db lab.sqlite worker --scripted --simulated-email
+```
+
+This offline mode has no fake inbox UI and sends no real email. Tests and scripted evals inject simulated transport directly. Run **one worker** per database; `Ctrl-C` stops a process. Stop an existing worker before changing mode or credentials.
+
+### Email configuration inputs
+
+All credentials are local environment variables or values in ignored `.env`. Do not enter them into watch forms. The `.env` parser accepts `NAME=value`, optionally quoted values, blank lines and comment lines; it never executes code or overrides existing environment variables.
+
+| Variable | Type / purpose |
+|---|---|
+| `MAIL_USER` | App mailbox login. Convenience setting for both SMTP and IMAP; the example uses `yoinker.reservations@gmail.com`. Gmail hosts are selected by default when using this setting. |
+| `MAIL_PASSWORD` | App mailbox app password. Convenience setting for both protocols. Required for real delivery unless explicit protocol passwords are supplied. |
+| `MAIL_FROM` | Email address used as the application sender/reply mailbox. Use `yoinker.reservations@gmail.com`; unrelated watch recipients remain separate. |
+| `SMTP_HOST`, `SMTP_PORT` | SMTP-over-TLS hostname and integer TCP port (default 465). Gmail: `smtp.gmail.com`. |
+| `SMTP_USER`, `SMTP_PASSWORD` | SMTP login and secret; explicit values override convenience credentials. |
+| `IMAP_HOST`, `IMAP_PORT` | IMAP-over-TLS hostname and integer TCP port (default 993). Gmail: `imap.gmail.com`. |
+| `IMAP_USER`, `IMAP_PASSWORD` | IMAP login and secret; explicit values override convenience credentials. |
+| `IMAP_MAILBOX` | Folder to read for replies, default `INBOX`. The app does not mark unrelated messages read. |
+| `MAIL_POLL_INTERVAL` | Finite interval from 1–3600 seconds between mailbox polls, default 30. |
+| `OPENAI_API_KEY` | Optional model credential; missing means model episodes wait. |
+| `OPENAI_MODEL` | Optional tool-calling model ID, default `gpt-4.1-mini`. |
+
+The application uses certificate-verified encrypted SMTP/IMAP connections. Only replies referencing a stored outgoing Message-ID and coming from that watch's email address are eligible. Unrelated messages and outgoing echoes are ignored, not displayed in a fake inbox. Delivery state, inbound deduplication and reply events survive restart; mailbox content and credentials are not dumped into daemon logs.
 
 ## User guide
 
-The UI is the main access point. Its **JSON state** link exposes the same local inspection data in machine-readable form. Refresh to see worker progress; there is no browser-side framework or automatic polling.
-
 | Operation | Where / behavior |
 |---|---|
-| Create watch | Watches → Create a watch. Stores preferences and known client details. Ordinary polling finds location/date matches. |
-| Expose opening | Fake provider controls → Expose an opening. Sets inventory constraints, vendor-required fields, expiry and deterministic scenario. |
-| Remove opening | Fake provider controls → Remove opening. Removes availability; any existing notification stays as history. |
-| Read inbox | Local inbox groups messages by offer-specific conversation. **Queued** means pending outbox work; **Delivered** means simulated transport completed; **Received** means a local user reply. |
-| Reply / edit client details | Reply in the correct thread. Optional JSON object supplies changed or missing fields. The checkbox authorizes only that offer with those current details. Leaving it unchecked revokes earlier authorization on an active thread; checking it renews authorization for the current offer and details. Updates require fresh validation. The latest reply supersedes a stale in-flight agent decision before submission. After submission or confirmation, follow-up replies are read-only; supplied edits/authorization are ignored and the existing result is reported. |
-| Recover episode | Resume recoverable episode queues new durable work after model configuration, tool-budget exhaustion or interruption. Confirmed/uncertain attempts are protected against blind resubmission. |
-| Inspect booking and agent | History & traces shows application attempts, provider booking truth, episodes, model configuration, tool arguments/results, jobs and events. Provider truth is a debugging view, never model input. |
-| Reset scenario | Stop the worker, then use the reset confirmation checkbox or `python -m reservation_lab --db lab.sqlite reset`. Clears all application and provider data for repeatable experiments. |
+| Register a watch | `/home` → **Create a reservation watch**. Supply location, dates, guests, vehicle and notification email; known extra details are optional. The prefilled recipient is `rwen6228@gmail.com`, and can be changed for each watch. |
+| Create or remove an opening | `/admin/watches` → **Create an opening** and **Fake provider openings**. Openings are listed as active or removed; each row has an accessible × removal button. Inventory constraints and scenarios remain simulated. |
+| Delete a watch | `/admin/watches` → **Reservation watches** → the row's × button. This stops future polling and queued work using a durable tombstone. Historical messages, logs and booking records remain available; deleting a watch does not cancel an already submitted booking. Deleted watches disappear from Home and Admin. |
+| Read notifications / reply | Use your normal email client. Reply directly to the application's message so its threading headers are retained. See the authorization format below. |
+| Inspect daemon activity | `/log` lists watch creation, opening creation/detection, queued/sent/received email, booking attempts, confirmed bookings and failures, newest first with UTC timestamps. A queued email is not a sent email. |
+| Inspect traces / recover | `/log` → **State, tool traces and recovery** shows attempts, tool arguments/results, jobs and episodes. Recoverable model/budget stops have a resume button; uncertain bookings cannot blindly resubmit. |
+| Reset | Stop the worker, then `/admin/watches` → **Reset learning environment**, or `python -m reservation_lab --db lab.sqlite reset`. This clears all local application and fake-provider state. |
+
+### Reply to an email
+
+Booking authorization is explicit and scoped to the selected offer. In the **fresh part of your reply**, put this exact command on its own line, replacing the placeholder with the offer ID shown in the email:
+
+```text
+AUTHORIZE <offer_id>
+```
+
+Optionally supply missing or changed known details on one line, for example:
+
+```text
+DETAILS {"phone":"+1 555 010 0123","payment_reference":"test_ok"}
+AUTHORIZE <offer_id>
+```
+
+You may add ordinary text around these commands. A real model can interpret the text; the scripted model is only a software driver and does not establish natural-language understanding. Quoted email history does not renew authorization. Replying “book it” without the exact authorization command is ambiguous and cannot authorize a booking. A normal reply without authorization revokes prior authorization; changed details require fresh validation. New replies supersede stale decisions before submission. Once an attempt is submitted, confirmed or uncertain, follow-up replies are read-only and cannot trigger a second submission.
 
 ### Watch input
 
@@ -69,7 +127,7 @@ All dates are ISO `YYYY-MM-DD`; departure must be later than arrival. Unknown fi
 | Field | Type / meaning |
 |---|---|
 | `name` | String, at most 120 characters, identifying the synthetic client. |
-| `email` | Email-shaped string, at most 254 characters; simulated destination only. |
+| `email` | Email-shaped string, at most 254 characters; receives real notifications when mail is configured. |
 | `phone` | String, at most 40 characters, containing only digits, spaces, `+`, `(`, `)`, `.`, `-`; at least 3 characters if nonempty. |
 | `group_size`, `vehicle_type`, `vehicle_length` | Same types/ranges as watch inputs. Client updates override the original watch values for booking validation. |
 | `payment_reference` | Synthetic string matching `test_[A-Za-z0-9_-]{1,76}` (at most 81 characters); never real payment data. |
@@ -77,7 +135,7 @@ All dates are ISO `YYYY-MM-DD`; departure must be later than arrival. Unknown fi
 
 Optional client text may be empty to represent unknown information. Control characters other than line breaks/tabs and invalid Unicode surrogate code points are rejected. Missing vendor fields are returned by the provider at lookup time. The provider always includes `group_size`, `vehicle_type` and `vehicle_length` as required geometry fields, in addition to configured requirements. The agent must ask for missing fields; it must not make up extra “required” information.
 
-### Fake opening input
+### Fake opening input (`/admin/watches`)
 
 | Field | Type / requirements |
 |---|---|
@@ -103,10 +161,10 @@ Optional client text may be empty to represent unknown information. Control char
 ## Architecture and public interfaces
 
 ```text
-Web form → application transaction → reply event/job
+Watch form → application transaction → ordinary worker polling
                                     ↓
-Ordinary worker poll → selected offer/thread → queued email → delivered inbox
-                                    ↓ reply
+Selected offer/thread → queued email → SMTP → user mailbox
+                                    ↓ IMAP reply/event
 Bounded agent episode → lookup_availability / contact_user / make_booking
                                     ↓
                     durable traces + protected booking attempt
@@ -114,18 +172,19 @@ Bounded agent episode → lookup_availability / contact_user / make_booking
                  fake provider inventory + separate booking ledger
 ```
 
-Watch state, conversation state and booking-attempt state are separate. Selected offers are snapshots; lookup and booking revalidate against current provider truth. Application writes and outgoing jobs share SQLite transactions where needed. Unique job/event keys deduplicate delivery. Leases recover interrupted jobs. An attempt is recorded before submission; a crash around submission surfaces uncertainty rather than a second submission. SQLite's separate provider ledger models a remote system; application belief can differ from actual provider state.
+Watch state, conversation state and booking-attempt state are separate. Selected offers are snapshots; lookup and booking revalidate against current provider truth. Application writes and outgoing jobs share SQLite transactions where needed. Unique job/event keys deduplicate local work; stable email Message-IDs and persisted send state protect against blind resends after uncertain SMTP outcomes. Leases recover interrupted jobs. An attempt is recorded before submission; a crash around submission surfaces uncertainty rather than a second submission. SQLite's separate provider ledger models a remote system; application belief can differ from actual provider state.
 
 Public operations (Python dictionaries are JSON-compatible):
 
 | API | Inputs and result |
 |---|---|
 | `Store(path, clock=time.time)` | SQLite filename and injectable UTC-seconds callable. Initializes tables. Application record operations are `get`, `list`, `put`; `transaction()` supplies atomic grouping. `enqueue`, `event`, `claim`, `finish`, `retry` manage durable work; `events`/`jobs` inspect it. |
-| `Service(store, provider=None)` | Uses a supplied `ReservationClient`, or a fake by default. |
+| `Service(store, provider=None, mail_transport=None)` | Uses a supplied `ReservationClient`, or a fake by default. A real configured SMTP/IMAP transport sends and receives mail; absent transport keeps delivery queued. |
 | `create_watch(data)` | Validated watch object from the input tables → persisted watch record. |
 | `poll()` | No arguments; ordinary-code inventory polling → count of newly detected offers. |
-| `deliver(message_id)` | Existing queued message ID string → marks simulated delivery. |
+| `deliver(message_id)` | Existing queued message ID string → SMTP submission (or explicitly simulated transport in software tests). State changes only after transport outcome; uncertain submission is not blindly retried. |
 | `reply(conversation_id, text, client_updates=None, authorize=False, offer_id=None)` | Thread ID, nonempty reply (≤5000 chars), optional partial client object, Boolean authorization and matching selected-offer ID → durable event. |
+| `receive_emails()` | Poll the configured transport; validate thread/sender and deduplicate before creating a reply event. |
 | `resume(conversation_id)` | Existing recoverable thread ID → new durable episode event. |
 | `snapshot()` / `reset()` | Inspect all application/provider state / clear the environment. Stop worker before reset. |
 | `Worker(service, model=None, tool_budget=8)` | `tick()` polls and processes one job; `run(poll_interval=2)` loops; CLI accepts 0.05–60 seconds. Model `None` gives explicit waiting state. Budget is a positive integer; CLI supports 1–100. |
@@ -144,7 +203,7 @@ Tool schemas and the agent directive live in [agent.py](reservation_lab/agent.py
 
 ### HTTP boundary
 
-`GET /` renders the UI; `GET /api/state` returns inspection JSON. POST paths are `/watches`, `/offers`, `/offers/remove`, `/reply`, `/resume` and `/reset`. Forms include a server-generated CSRF token. JSON requests require an `X-CSRF-Token` header; request a UI page from the same local session to obtain its hidden token. JSON field names follow the tables/Python APIs above. `/offers/remove` requires `offer_id`; `/resume` requires `conversation_id`; `/reset` requires `confirm: true`. Request bodies are limited to 65,536 bytes. The server only binds to loopback, validates the Host authority and Origin against the server’s loopback host/port, rejects cross-origin requests and escapes HTML. It is a local learning server, not a hosted multi-user service.
+`GET /` redirects to `/home`; `/home` renders registration/status and `/log` renders daemon activity and safe diagnostic summaries; `/admin/watches` consolidates watch administration and fake provider controls. `/api/log` returns recent log records and safe transport status; `/api/state` is the explicit raw-state inspection endpoint. The activity page embeds only allowlisted diagnostic summaries, omitting client payment references, mail bodies, credentials and model history while preserving tool names and outcomes. POST paths are `/watches`, `/watches/delete`, `/offers`, `/offers/remove`, `/resume` and `/reset`. The legacy `/reply` API remains for internal/software use; the UI has no local inbox or reply form. Successful watch creation redirects to `/home`; opening create/remove, watch deletion and reset redirect to `/admin/watches`; episode resume redirects to `/log`. Forms include a server-generated CSRF token. JSON requests require an `X-CSRF-Token` header; request a UI page from the same local session to obtain its hidden token. JSON field names follow the tables/Python APIs above. `/offers/remove` requires `offer_id`; `/watches/delete` requires the nonempty string `watch_id` for an existing watch (the same ID shown on the admin row); `/resume` requires `conversation_id`; `/reset` requires `confirm: true`. Request bodies are limited to 65,536 bytes. The server only binds to loopback, validates the Host authority and Origin against the server’s loopback host/port, rejects cross-origin requests and escapes HTML. It is a local learning server, not a hosted multi-user service.
 
 ## Software tests and real-model evals
 
@@ -179,6 +238,6 @@ class ReservationClient(Protocol):
     def make_booking(self, offer_id: str, client: dict, idempotency_key: str) -> dict: ...
 ```
 
-`search` maps vendor inventory into stable offer IDs and common constraints. `lookup_availability` returns actual availability/compatibility plus vendor-required and missing fields. `make_booking` revalidates and maps known results into the six structured outcomes, preserving reason codes and useful details. Reuse vendor-supported idempotency keys and reconcile uncertain submissions with the vendor; a timeout cannot safely be treated as a failed booking. A real payment integration would replace synthetic references with secure token handling and explicit purchase authorization. A real email transport would replace delivery jobs while retaining outbox deduplication and conversation IDs. None of those real integrations is implemented here.
+`search` maps vendor inventory into stable offer IDs and common constraints. `lookup_availability` returns actual availability/compatibility plus vendor-required and missing fields. `make_booking` revalidates and maps known results into the six structured outcomes, preserving reason codes and useful details. Reuse vendor-supported idempotency keys and reconcile uncertain submissions with the vendor; a timeout cannot safely be treated as a failed booking. A real payment integration would replace synthetic references with secure token handling and explicit purchase authorization. Real SMTP/IMAP email transport is implemented separately in [mail.py](reservation_lab/mail.py); it retains durable outbox work, conversation IDs and inbound deduplication. A future vendor integration would still need authoritative confirmation/reconciliation before clearing an uncertain booking.
 
-Official references used for the optional adapter and persistence: [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling), [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create), [Python sqlite3 transactions](https://docs.python.org/3/library/sqlite3.html#transaction-control).
+Official references used for the optional adapter and persistence: [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling), [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create), [Python sqlite3 transactions](https://docs.python.org/3/library/sqlite3.html#transaction-control), [Python smtplib](https://docs.python.org/3/library/smtplib.html), [Python imaplib](https://docs.python.org/3/library/imaplib.html), and [Gmail App Passwords](https://support.google.com/accounts/answer/185833).

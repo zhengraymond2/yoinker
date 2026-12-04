@@ -1,9 +1,10 @@
-"""One restartable worker: polling, simulated delivery and bounded episodes."""
+"""One restartable worker: polling, configured email delivery and bounded episodes."""
 from __future__ import annotations
 
 import time
 
 from .agent import Agent
+from .mail import MailUnavailable
 
 
 class Worker:
@@ -17,6 +18,15 @@ class Worker:
         if isinstance(tool_budget, bool) or not isinstance(tool_budget, int) or not 1 <= tool_budget <= 100:
             raise ValueError('tool_budget must be an integer from 1 through 100')
         self.service, self.model, self.tool_budget = service, model, tool_budget
+        self._next_mail_poll=0
+        self._heartbeat()
+        service.store.log('worker_started','Reservation daemon started',{'mail_mode':service.mail_status['mode'],'model_kind':getattr(model,'configuration',{}).get('kind','unconfigured' if model is None else 'custom_model')})
+        if not service.mail_status['configured']:
+            service.store.log('mail_unconfigured','Email credentials missing; messages remain queued',key='mail-unconfigured')
+
+    def _heartbeat(self):
+        self.service.store.put('app_meta',{'id':'daemon_runtime','mail_mode':self.service.mail_status['mode'],
+            'mail_reason':self.service.mail_status['reason'],'model_kind':getattr(self.model,'configuration',{}).get('kind','unconfigured' if self.model is None else 'custom_model'),'last_seen':self.service.store.clock()})
 
     def tick(self) -> bool:
         """Poll active watches then process one leased job; return whether work ran.
@@ -24,8 +34,18 @@ class Worker:
         A single worker process is supported. Leases last 600 seconds, longer
         than the bounded model request timeout. Crashed jobs replay safely.
         """
-        self.service.poll()
         store = self.service.store
+        self._heartbeat()
+        try:
+            self.service.poll()
+        except Exception as exc:
+            store.log('worker_error','Reservation polling failed; daemon will retry',{'reason_code':type(exc).__name__},key='poll-error:'+str(int(store.clock()//60)))
+        if self.service.mail_status['configured'] and store.clock()>=self._next_mail_poll:
+            self._next_mail_poll=store.clock()+self.service.mail_transport.poll_interval
+            try:
+                self.service.receive_emails()
+            except Exception as exc:
+                store.log('worker_error','Email polling failed; daemon will retry',{'reason_code':type(exc).__name__},key='mail-poll-error:'+str(int(store.clock()//60)))
         job = store.claim(lease_seconds=600)
         if job is None:
             return False
@@ -39,8 +59,12 @@ class Worker:
             else:
                 raise ValueError('Unknown job kind: '+job['kind'])
             store.finish(job['id'])
+        except MailUnavailable:
+            store.retry(job['id'],'Email is unconfigured',delay=30)
         except Exception as exc:
-            store.retry(job['id'], str(exc)[:1000], delay=min(60, 2 ** min(job['attempts'], 5)))
+            store.log('worker_error','Job failed; work retained for retry',{'job_id':job['id'],'reason_code':type(exc).__name__})
+            store.retry(job['id'],type(exc).__name__,delay=min(60,2 ** min(job['attempts'],5)))
+        self._heartbeat()
         return True
 
     def _event_id(self, job):

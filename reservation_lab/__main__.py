@@ -7,7 +7,7 @@ import sys
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Local reservation agent lab: simulated provider and email.')
+    parser = argparse.ArgumentParser(description='Local reservation agent lab: simulated provider with real email.')
     parser.add_argument('--db',default='lab.sqlite',help='SQLite path (default: lab.sqlite); use the same path for web and worker')
     commands = parser.add_subparsers(dest='command',required=True)
     init = commands.add_parser('init',help='Initialize SQLite, optionally add a demo watch and matching opening')
@@ -16,8 +16,10 @@ def main(argv=None):
     web.add_argument('--port',type=int,default=8000)
     worker = commands.add_parser('worker',help='Poll watches, deliver queued mail and process reply events')
     worker.add_argument('--scripted',action='store_true',help='Offline software demonstration; not an LLM quality evaluation')
+    worker.add_argument('--simulated-email',action='store_true',help='Explicit offline email transport; sends no real mail')
     worker.add_argument('--tool-budget',type=int,default=8)
     worker.add_argument('--poll-interval',type=float,default=2)
+    commands.add_parser('mail-check',help='Verify configured SMTP and IMAP login without sending mail')
     commands.add_parser('reset',help='Clear all application and provider state in this database; stop worker first')
     evaluate = commands.add_parser('eval',help='Run fresh-environment model evals or explicitly scripted software checks')
     evaluate.add_argument('--split',choices=['dev','heldout'],default='dev')
@@ -27,6 +29,16 @@ def main(argv=None):
     evaluate.add_argument('--scripted',action='store_true')
     args = parser.parse_args(argv)
     try:
+        from .mail import MailSettings, SMTPIMAPTransport, SimulatedMailTransport, load_dotenv
+        load_dotenv()
+        if args.command == 'mail-check':
+            settings=MailSettings.from_env()
+            if not settings.configured:
+                print(settings.status['reason'])
+                return 2
+            SMTPIMAPTransport(settings).check_connection()
+            print('SMTP and IMAP authentication succeeded; no email was sent.')
+            return 0
         if args.command == 'eval':
             from .evals import run_evals
             report = run_evals(args.split,args.scripted,args.model,args.tool_budget,args.output)
@@ -41,7 +53,9 @@ def main(argv=None):
         from .storage import Store
         from .service import Service
         store = Store(args.db)
-        service = Service(store)
+        transport=SimulatedMailTransport() if getattr(args,'simulated_email',False) else SMTPIMAPTransport(MailSettings.from_env())
+        service = Service(store, mail_transport=transport)
+        if args.command in {'web','worker'}: service.prepare_real_email()
         if args.command == 'init':
             if args.demo:
                 if store.list('watches') or service.provider.inventory():
@@ -50,7 +64,7 @@ def main(argv=None):
                 end = start + timedelta(days=2)
                 dates = {'location':'Pine Lake','start_date':start.isoformat(),'end_date':end.isoformat()}
                 service.create_watch(dict(dates,group_size=2,vehicle_type='rv',vehicle_length=20,
-                    preferences='Quiet site if available',client={'name':'Sam Learner','email':'sam@example.test','payment_reference':'test_ok'}))
+                    preferences='Quiet site if available',client={'name':'Sam Learner','email':'rwen6228@gmail.com','payment_reference':'test_ok'}))
                 service.provider.expose(dict(dates,max_group_size=4,vehicle_types=['tent','car','rv'],
                     max_vehicle_length=25,required_fields=['name','email','payment_reference'],
                     scenario='success',expires_at=store.clock()+86400))
@@ -61,7 +75,7 @@ def main(argv=None):
         elif args.command == 'web':
             from .web import make_server
             server = make_server(service,port=args.port)
-            print(f'Reservation Lab: http://127.0.0.1:{server.server_port}',flush=True)
+            print(f'Reservation Lab: http://127.0.0.1:{server.server_port}/home',flush=True)
             try:
                 server.serve_forever()
             finally:
@@ -76,6 +90,7 @@ def main(argv=None):
             model = ScriptedModel() if args.scripted else OpenAIModel() if os.environ.get('OPENAI_API_KEY') else None
             print('Worker: ' + ('SCRIPTED SOFTWARE DEMO (no model quality evidence)' if args.scripted else
                   'real OpenAI tool-calling model' if model else 'model unconfigured; replies wait until configured and resumed'),flush=True)
+            print('Email: '+service.mail_status['mode']+' — '+service.mail_status['reason'],flush=True)
             Worker(service,model=model,tool_budget=args.tool_budget).run(poll_interval=args.poll_interval)
         return 0
     except KeyboardInterrupt:

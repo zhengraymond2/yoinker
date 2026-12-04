@@ -1,3 +1,4 @@
+from reservation_lab.mail import SimulatedMailTransport
 """HTTP boundary and evaluation-report tests; these do not measure LLM quality."""
 import http.client
 import json
@@ -16,7 +17,7 @@ from reservation_lab.evals import grade, run_evals, load_cases
 class ExperienceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.service = Service(Store(self.tmp.name + '/lab.sqlite'))
+        self.service = Service(Store(self.tmp.name + '/lab.sqlite'), mail_transport=SimulatedMailTransport())
         self.server = make_server(self.service, port=0)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -35,12 +36,170 @@ class ExperienceTests(unittest.TestCase):
         conn.close()
         return result
 
-    def test_home_shows_simulation_and_queued_delivery_distinction(self):
-        status, body = self.request('GET', '/')
+    def test_routes_separate_watch_registration_from_daemon_controls(self):
+        self.assertEqual(self.request('GET', '/')[0], 303)
+        status, home = self.request('GET', '/home')
         self.assertEqual(status, 200)
-        self.assertIn('Simulated provider', body)
-        self.assertIn('Queued', body)
-        self.assertIn('Delivered', body)
+        self.assertIn('Create a reservation watch', home)
+        self.assertIn('rwen6228@gmail.com', home)
+        self.assertNotIn('sam@example.test', home)
+        self.assertNotIn('Local inbox', home)
+        self.assertNotIn('action="/reply"', home)
+        self.assertNotIn('action="/offers"', home)
+        status, log = self.request('GET', '/log')
+        self.assertEqual(status, 200)
+        self.assertIn('Daemon activity', log)
+        self.assertIn('simulated email', log)
+        self.assertNotIn('action="/offers"', log)
+        self.assertNotIn('action="/reply"', log)
+        status, admin = self.request('GET','/admin/watches')
+        self.assertEqual(status,200)
+        self.assertIn('Fake provider',admin)
+        self.assertIn('action="/offers"',admin)
+        self.assertNotIn('action="/reply"',admin)
+
+    def test_log_events_are_readable_recent_first_and_escaped(self):
+        original = self.service.snapshot
+        def snapshot():
+            return dict(original(), daemon_logs=[
+                {'id':'first','kind':'watch_created','message':'Watch created for Pine Lake',
+                 'created_at':1000,'details':{'watch_id':'w1'}},
+                {'id':'second','kind':'email_sent','message':'Sent email <script>bad()</script>',
+                 'created_at':1001,'details':{'message_id':'m1'}}],
+                mail={'mode':'real','configured':True,'reason':'SMTP and IMAP configured'})
+        with patch.object(self.service,'snapshot',snapshot):
+            status, body = self.request('GET','/log')
+            self.assertEqual(status,200)
+            self.assertLess(body.index('Sent email'),body.index('Watch created for Pine Lake'))
+            self.assertIn('1970-01-01',body)
+            self.assertIn('Sent email was accepted by SMTP',body)
+            self.assertIn('&lt;script&gt;',body)
+            self.assertNotIn('<script>bad()</script>',body)
+            status, data = self.request('GET','/api/log')
+            self.assertEqual(status,200)
+            self.assertEqual(json.loads(data)['events'][0]['id'],'second')
+
+    def test_mail_banner_uses_fresh_daemon_mode_instead_of_web_configuration(self):
+        original=self.service.snapshot
+        def snapshot():
+            return dict(original(),mail={'mode':'real','configured_mode':'real','configured':True,
+                'reason':'Credentials present','daemon_mode':'simulated','daemon_fresh':True,
+                'daemon_last_seen':1000,'daemon_reason':'Explicit offline transport'})
+        with patch.object(self.service,'snapshot',snapshot):
+            for path in ('/home','/log'):
+                status,body=self.request('GET',path)
+                self.assertEqual(status,200)
+                self.assertIn('Daemon is running in simulated email mode',body)
+                self.assertIn('No real email is sent',body)
+                self.assertNotIn('Notifications and follow-up questions arrive by email',body)
+            self.assertIn('Web configuration: real SMTP/IMAP',self.request('GET','/log')[1])
+        def opposite():
+            return dict(original(),mail={'mode':'unconfigured','configured_mode':'unconfigured',
+                'configured':False,'reason':'No credentials in web process',
+                'daemon_mode':'real','daemon_fresh':True,'daemon_last_seen':1000,
+                'daemon_reason':'SMTP and IMAP configured'})
+        with patch.object(self.service,'snapshot',opposite):
+            body=self.request('GET','/log')[1]
+            self.assertIn('Daemon is running with real email transport',body)
+            self.assertIn('Web configuration: unconfigured',body)
+            self.assertNotIn('Email is not configured. Watches are saved',body)
+        def waiting():
+            return dict(original(),mail={'mode':'real','configured_mode':'real','configured':True,
+                'reason':'Web credentials present','daemon_mode':'unconfigured','daemon_fresh':True,
+                'daemon_last_seen':1000,'daemon_reason':'No credentials in worker process'})
+        with patch.object(self.service,'snapshot',waiting):
+            body=self.request('GET','/log')[1]
+            self.assertIn('Daemon is running; email is not configured',body)
+            self.assertIn('Notifications remain queued',body)
+            self.assertIn('Web configuration: real SMTP/IMAP',body)
+
+    def test_mail_banner_distinguishes_stale_daemon_from_not_observed(self):
+        original=self.service.snapshot
+        status={'mode':'real','configured_mode':'real','configured':True,
+                'reason':'Credentials present','daemon_mode':'real','daemon_fresh':False,
+                'daemon_last_seen':1000,'daemon_reason':'Configured'}
+        with patch.object(self.service,'snapshot',lambda:dict(original(),mail=status)):
+            body=self.request('GET','/log')[1]
+            self.assertIn('Daemon status is stale',body)
+            self.assertIn('delivery status is unknown',body)
+            self.assertNotIn('Daemon is running with real email transport',body)
+            self.assertIn('1970-01-01',body)
+        status=dict(status,daemon_mode=None,daemon_last_seen=None)
+        with patch.object(self.service,'snapshot',lambda:dict(original(),mail=status)):
+            body=self.request('GET','/log')[1]
+            self.assertIn('Daemon has not been observed',body)
+            self.assertNotIn('Daemon status is stale',body)
+            self.assertNotIn('Daemon is running with real email transport',body)
+
+    def test_successful_mutations_redirect_to_their_own_route(self):
+        headers={'Content-Type':'application/json','X-CSRF-Token':self.server.csrf_token}
+        watch={'location':'Lake','start_date':'2030-06-01','end_date':'2030-06-02',
+               'group_size':2,'client':{'email':'learner@example.test'}}
+        conn=http.client.HTTPConnection('127.0.0.1',self.server.server_port)
+        conn.request('POST','/watches',json.dumps(watch),headers)
+        response=conn.getresponse()
+        self.assertEqual((response.status,response.getheader('Location')),(303,'/home'))
+        response.read();conn.close()
+        conn=http.client.HTTPConnection('127.0.0.1',self.server.server_port)
+        conn.request('POST','/offers',json.dumps({k:v for k,v in watch.items() if k in {'location','start_date','end_date'}}),headers)
+        response=conn.getresponse()
+        self.assertEqual((response.status,response.getheader('Location')),(303,'/admin/watches'))
+        response.read();conn.close()
+
+    def test_admin_lists_watch_and_opening_rows_with_accessible_delete_buttons(self):
+        watch = self.service.create_watch({'location':'Row Lake','start_date':'2030-06-01',
+            'end_date':'2030-06-02','group_size':2,'client':{'email':'row@example.test'}})
+        offer = self.service.provider.expose({'location':'Row Lake','start_date':'2030-06-01',
+            'end_date':'2030-06-02'})
+        status, admin = self.request('GET','/admin/watches')
+        self.assertEqual(status,200)
+        self.assertIn('action="/watches/delete"',admin)
+        self.assertIn('aria-label="Delete watch for Row Lake"',admin)
+        self.assertIn('aria-label="Remove opening for Row Lake"',admin)
+        self.assertIn(watch['id'],admin)
+        self.assertIn(offer['id'],admin)
+        self.assertIn('row@example.test',admin)
+        self.assertIn('Active',admin)
+        self.service.provider.remove(offer['id'])
+        self.assertIn('Removed',self.request('GET','/admin/watches')[1])
+        watch['state']='deleted'
+        self.service.store.put('watches',watch)
+        self.assertNotIn('row@example.test',self.request('GET','/admin/watches')[1])
+        self.assertNotIn('row@example.test',self.request('GET','/home')[1])
+
+    def test_delete_watch_requires_csrf_and_routes_to_service(self):
+        data=json.dumps({'watch_id':'w1'})
+        self.assertEqual(self.request('POST','/watches/delete',data,{'Content-Type':'application/json'})[0],403)
+        headers={'Content-Type':'application/json','X-CSRF-Token':self.server.csrf_token}
+        with patch.object(self.service,'delete_watch',create=True) as delete:
+            conn=http.client.HTTPConnection('127.0.0.1',self.server.server_port)
+            conn.request('POST','/watches/delete',data,headers)
+            response=conn.getresponse()
+            self.assertEqual((response.status,response.getheader('Location')),(303,'/admin/watches'))
+            response.read();conn.close()
+            delete.assert_called_once_with('w1')
+        self.assertEqual(self.request('POST','/watches/delete','{"watch_id":"w1","unknown":1}',headers)[0],400)
+
+    def test_log_diagnostics_do_not_embed_client_mail_or_credential_values(self):
+        secret='test_distinct_private_payment_reference'
+        body_secret='private message body not for daemon page'
+        self.service.store.put('attempts',{'id':'a1','status':'confirmed','client':{'payment_reference':secret},
+            'result':{'status':'confirmed','reason_code':'booking_confirmed'}})
+        self.service.store.put('provider_bookings',{'id':'b1','offer_id':'o1','status':'confirmed',
+            'client':{'payment_reference':secret,'password':'private-password'}})
+        self.service.store.put('traces',{'id':'t1','name':'make_booking',
+            'arguments':{'client':{'payment_reference':secret},'message':body_secret},
+            'result':{'status':'confirmed','reason_code':'booking_confirmed','details':secret}})
+        self.service.store.put('episodes',{'id':'e1','state':'confirmed',
+            'history':[{'text':body_secret,'output':json.dumps({'payment_reference':secret})}],
+            'configuration':{'password':'private-password'}})
+        status, log = self.request('GET','/log')
+        self.assertEqual(status,200)
+        for private in (secret,body_secret,'private-password'):
+            self.assertNotIn(private,log)
+        self.assertIn('make_booking',log)
+        self.assertIn('booking_confirmed',log)
+        self.assertIn('/api/state',log)
 
     def test_json_rejects_wrong_type_and_unknown_fields(self):
         headers = {'Content-Type':'application/json', 'X-CSRF-Token':self.server.csrf_token}
@@ -79,7 +238,7 @@ class ExperienceTests(unittest.TestCase):
         self.service.create_watch({'location':'<script>alert(1)</script>', 'start_date':'2030-06-01',
             'end_date':'2030-06-02','group_size':2,'vehicle_type':'tent','vehicle_length':0,
             'client':{'name':'Learner','email':'learner@example.test'}})
-        _, body = self.request('GET', '/')
+        _, body = self.request('GET', '/home')
         self.assertNotIn('<script>alert(1)</script>', body)
         self.assertIn('&lt;script&gt;', body)
 
@@ -162,7 +321,7 @@ class ExperienceTests(unittest.TestCase):
                    'X-CSRF-Token':self.server.csrf_token,'Content-Type':'application/json'}
         self.assertEqual(self.request('POST','/reset','{"confirm":true}',headers)[0],403)
         trusted = {'Host':f'localhost:{self.server.server_port}'}
-        self.assertEqual(self.request('GET','/',headers=trusted)[0],200)
+        self.assertEqual(self.request('GET','/home',headers=trusted)[0],200)
 
     def test_scripted_runtime_context_excludes_private_expectations(self):
         from reservation_lab.agent import ScriptedModel
