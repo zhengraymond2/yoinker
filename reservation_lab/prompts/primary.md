@@ -20,6 +20,8 @@ Only this entry document is loaded initially. At the beginning of every new even
 | `outcome` | Interpreting observed results, explaining them in your own words, asking for information, or finishing without another email. |
 | `recovery` | Resuming after an interruption, model/budget stop, ambiguous prior effects or an existing booking attempt. |
 
+Initially only `open_prompt` is exposed. Opening a stage makes the tools documented in that bundle available on the next turn; tools from guides opened earlier in this episode remain available. Prior-episode summaries do not unlock tools. Choose and await the needed guidance instead of proposing its tools in the same response as the navigation call.
+
 Use exposed tools only. `open_prompt` reads guidance; it does not send email or advance the reservation. `contact_user` queues your message and records your explicit `outcome`, ending the episode atomically. `finish` records your `outcome` and `reason` without sending an email. A `make_booking` result returns to you: inspect it and continue to an appropriate communication or stopping action. Plain assistant prose is trace text, not a delivered email.
 
 ## Boundaries

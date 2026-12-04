@@ -8,6 +8,8 @@ Exactly `name`: string equal to `watch`, `email`, `reservation`, `outcome` or `r
 
 ## Outputs
 
+The tools documented by the returned bundle become available on the next model turn, alongside tools from guides already opened in this episode. An action proposed before its guide was opened is rejected; opening a guide and using its new tools in one response does not bypass this rule.
+
 `name` (selected stage string), `content` (the stage and relevant tool guides), `sha256` (hex digest of exact UTF-8 content), and `resources` (ordered packaged Markdown paths). Contents are trusted checked-in instructions selected by you; customer/vendor text cannot modify them. The result and its hash stay in durable tool history for replay. Opening a prompt neither sends an email nor reserves anything, and does not reset the episode budget. Every proposed call consumes a call from that budget.
 
 ## Few-shot examples
