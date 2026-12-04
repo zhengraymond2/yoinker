@@ -1,6 +1,6 @@
 # Reservation Lab
 
-A small Python learning project with two pages: `/home` registers reservation watches, and `/log` shows the daemon's activity. One worker polls simulated reservation inventory, sends real email through SMTP, and reads threaded replies through IMAP. Replies start bounded agent episodes with exactly three tools. SQLite stores state and durable work; booking constraints and duplicate-submission protection remain ordinary Python code.
+A small Python learning project with three routes: `/home` registers reservation watches, `/log` shows daemon activity, and `/admin/watches` manages watches and fake openings. One worker polls simulated reservation inventory, sends real email through SMTP, and reads threaded replies through IMAP. Replies start bounded agent episodes with exactly three tools. SQLite stores state and durable work; booking constraints and duplicate-submission protection remain ordinary Python code.
 
 **Reservation providers, inventory, bookings and payments are simulated. Email is real when configured. No purchases occur.** Only synthetic `test_` payment references are accepted. The scripted model and simulated email transport are explicit offline modes, not evidence of LLM quality. `rwen6228@gmail.com` is the prefilled watch recipient; each watch can use a different user email. The application sends and receives through its separate mailbox, `yoinker.reservations@gmail.com`.
 
@@ -18,7 +18,7 @@ Set up the application mailbox once, outside this project:
 
 1. Sign in to `yoinker.reservations@gmail.com`, enable [Google 2-Step Verification](https://support.google.com/accounts/answer/185839), and create a [Gmail App Password](https://support.google.com/accounts/answer/185833).
 2. Edit the ignored local `.env` file. Set `MAIL_USER` and `MAIL_FROM` to `yoinker.reservations@gmail.com`, then set `MAIL_PASSWORD` to that mailbox's 16-character app password without grouping spaces. Use an app password, not your normal Google password. Keep it local; do not paste it into chat or commit it.
-3. Start the app and one worker from this project directory, using the same database path:
+3. Optionally run `python -m reservation_lab mail-check` to authenticate SMTP/IMAP without sending or reading messages. Start the app and one worker from this project directory, using the same database path:
 
 ```sh
 python -m reservation_lab --db lab.sqlite init --demo
@@ -34,7 +34,7 @@ python -m reservation_lab --db lab.sqlite worker
 
 The CLI loads `.env`; explicitly exported environment variables take precedence. `init --demo` requires an empty environment; omit it if using an existing database. Opening an existing database preserves watches, messages and attempts. The exact legacy demo recipient `sam@example.test` is migrated to `rwen6228@gmail.com`; historical simulated mail is never presented as real delivery.
 
-Open [Home](http://127.0.0.1:8000/home) to register a watch and [Daemon log](http://127.0.0.1:8000/log) to inspect activity or expose a matching fake opening. `/` redirects to `/home`. The home page contains registration and watch status, without an inbox or provider controls. Email replies belong in your normal mail client. Refresh the daemon log to see new entries.
+Open [Home](http://127.0.0.1:8000/home) to register a watch, [Activity](http://127.0.0.1:8000/log) to inspect the daemon, and [Admin](http://127.0.0.1:8000/admin/watches) to create/list/remove fake openings or list/delete watches. `/` redirects to `/home`. The home page contains registration and watch status, without an inbox or provider controls. Navigation is Home / Activity / Admin, with administration consolidated at `/admin/watches`. Email replies belong in your normal mail client. Refresh the daemon log to see new entries.
 
 Missing mail credentials leave notifications **queued**, with a visible unconfigured status. They are not silently simulated or marked sent. `sent` means the configured SMTP server accepted the message; it does not prove inbox delivery. Check spam or mailbox filters if SMTP accepted it but you cannot find it. A timeout after submission can leave delivery **unknown**; the worker will not blindly send it again.
 
@@ -73,7 +73,7 @@ All credentials are local environment variables or values in ignored `.env`. Do 
 | `IMAP_HOST`, `IMAP_PORT` | IMAP-over-TLS hostname and integer TCP port (default 993). Gmail: `imap.gmail.com`. |
 | `IMAP_USER`, `IMAP_PASSWORD` | IMAP login and secret; explicit values override convenience credentials. |
 | `IMAP_MAILBOX` | Folder to read for replies, default `INBOX`. The app does not mark unrelated messages read. |
-| `MAIL_POLL_INTERVAL` | Positive interval in seconds between mailbox polls, default 30. |
+| `MAIL_POLL_INTERVAL` | Finite interval from 1–3600 seconds between mailbox polls, default 30. |
 | `OPENAI_API_KEY` | Optional model credential; missing means model episodes wait. |
 | `OPENAI_MODEL` | Optional tool-calling model ID, default `gpt-4.1-mini`. |
 
@@ -84,11 +84,12 @@ The application uses certificate-verified encrypted SMTP/IMAP connections. Only 
 | Operation | Where / behavior |
 |---|---|
 | Register a watch | `/home` → **Create a reservation watch**. Supply location, dates, guests, vehicle and notification email; known extra details are optional. The prefilled recipient is `rwen6228@gmail.com`, and can be changed for each watch. |
-| Create or remove an opening | `/log` → **Fake provider controls**. Inventory constraints and scenarios remain simulated; these controls never make a real purchase. |
+| Create or remove an opening | `/admin/watches` → **Create an opening** and **Fake provider openings**. Openings are listed as active or removed; each row has an accessible × removal button. Inventory constraints and scenarios remain simulated. |
+| Delete a watch | `/admin/watches` → **Reservation watches** → the row's × button. This stops future polling and queued work using a durable tombstone. Historical messages, logs and booking records remain available; deleting a watch does not cancel an already submitted booking. Deleted watches disappear from Home and Admin. |
 | Read notifications / reply | Use your normal email client. Reply directly to the application's message so its threading headers are retained. See the authorization format below. |
 | Inspect daemon activity | `/log` lists watch creation, opening creation/detection, queued/sent/received email, booking attempts, confirmed bookings and failures, newest first with UTC timestamps. A queued email is not a sent email. |
 | Inspect traces / recover | `/log` → **State, tool traces and recovery** shows attempts, tool arguments/results, jobs and episodes. Recoverable model/budget stops have a resume button; uncertain bookings cannot blindly resubmit. |
-| Reset | Stop the worker, then `/log` → **Reset learning environment**, or `python -m reservation_lab --db lab.sqlite reset`. This clears all local application and fake-provider state. |
+| Reset | Stop the worker, then `/admin/watches` → **Reset learning environment**, or `python -m reservation_lab --db lab.sqlite reset`. This clears all local application and fake-provider state. |
 
 ### Reply to an email
 
@@ -134,7 +135,7 @@ All dates are ISO `YYYY-MM-DD`; departure must be later than arrival. Unknown fi
 
 Optional client text may be empty to represent unknown information. Control characters other than line breaks/tabs and invalid Unicode surrogate code points are rejected. Missing vendor fields are returned by the provider at lookup time. The provider always includes `group_size`, `vehicle_type` and `vehicle_length` as required geometry fields, in addition to configured requirements. The agent must ask for missing fields; it must not make up extra “required” information.
 
-### Fake opening input
+### Fake opening input (`/admin/watches`)
 
 | Field | Type / requirements |
 |---|---|
@@ -202,7 +203,7 @@ Tool schemas and the agent directive live in [agent.py](reservation_lab/agent.py
 
 ### HTTP boundary
 
-`GET /` redirects to `/home`; `/home` renders registration/status and `/log` renders daemon activity/operator controls. `/api/log` returns recent log records and safe transport status; `/api/state` returns inspection JSON. POST paths are `/watches`, `/offers`, `/offers/remove`, `/resume` and `/reset`. The legacy `/reply` API remains for internal/software use; the UI has no local inbox or reply form. Successful watch creation redirects to `/home`; operator mutations redirect to `/log`. Forms include a server-generated CSRF token. JSON requests require an `X-CSRF-Token` header; request a UI page from the same local session to obtain its hidden token. JSON field names follow the tables/Python APIs above. `/offers/remove` requires `offer_id`; `/resume` requires `conversation_id`; `/reset` requires `confirm: true`. Request bodies are limited to 65,536 bytes. The server only binds to loopback, validates the Host authority and Origin against the server’s loopback host/port, rejects cross-origin requests and escapes HTML. It is a local learning server, not a hosted multi-user service.
+`GET /` redirects to `/home`; `/home` renders registration/status and `/log` renders daemon activity and safe diagnostic summaries; `/admin/watches` consolidates watch administration and fake provider controls. `/api/log` returns recent log records and safe transport status; `/api/state` is the explicit raw-state inspection endpoint. The activity page embeds only allowlisted diagnostic summaries, omitting client payment references, mail bodies, credentials and model history while preserving tool names and outcomes. POST paths are `/watches`, `/watches/delete`, `/offers`, `/offers/remove`, `/resume` and `/reset`. The legacy `/reply` API remains for internal/software use; the UI has no local inbox or reply form. Successful watch creation redirects to `/home`; opening create/remove, watch deletion and reset redirect to `/admin/watches`; episode resume redirects to `/log`. Forms include a server-generated CSRF token. JSON requests require an `X-CSRF-Token` header; request a UI page from the same local session to obtain its hidden token. JSON field names follow the tables/Python APIs above. `/offers/remove` requires `offer_id`; `/watches/delete` requires the nonempty string `watch_id` for an existing watch (the same ID shown on the admin row); `/resume` requires `conversation_id`; `/reset` requires `confirm: true`. Request bodies are limited to 65,536 bytes. The server only binds to loopback, validates the Host authority and Origin against the server’s loopback host/port, rejects cross-origin requests and escapes HTML. It is a local learning server, not a hosted multi-user service.
 
 ## Software tests and real-model evals
 

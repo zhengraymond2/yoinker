@@ -50,8 +50,13 @@ class ExperienceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('Daemon activity', log)
         self.assertIn('Offline email transport', log)
-        self.assertIn('action="/offers"', log)
+        self.assertNotIn('action="/offers"', log)
         self.assertNotIn('action="/reply"', log)
+        status, admin = self.request('GET','/admin/watches')
+        self.assertEqual(status,200)
+        self.assertIn('Fake provider',admin)
+        self.assertIn('action="/offers"',admin)
+        self.assertNotIn('action="/reply"',admin)
 
     def test_log_events_are_readable_recent_first_and_escaped(self):
         original = self.service.snapshot
@@ -86,8 +91,63 @@ class ExperienceTests(unittest.TestCase):
         conn=http.client.HTTPConnection('127.0.0.1',self.server.server_port)
         conn.request('POST','/offers',json.dumps({k:v for k,v in watch.items() if k in {'location','start_date','end_date'}}),headers)
         response=conn.getresponse()
-        self.assertEqual((response.status,response.getheader('Location')),(303,'/log'))
+        self.assertEqual((response.status,response.getheader('Location')),(303,'/admin/watches'))
         response.read();conn.close()
+
+    def test_admin_lists_watch_and_opening_rows_with_accessible_delete_buttons(self):
+        watch = self.service.create_watch({'location':'Row Lake','start_date':'2030-06-01',
+            'end_date':'2030-06-02','group_size':2,'client':{'email':'row@example.test'}})
+        offer = self.service.provider.expose({'location':'Row Lake','start_date':'2030-06-01',
+            'end_date':'2030-06-02'})
+        status, admin = self.request('GET','/admin/watches')
+        self.assertEqual(status,200)
+        self.assertIn('action="/watches/delete"',admin)
+        self.assertIn('aria-label="Delete watch for Row Lake"',admin)
+        self.assertIn('aria-label="Remove opening for Row Lake"',admin)
+        self.assertIn(watch['id'],admin)
+        self.assertIn(offer['id'],admin)
+        self.assertIn('row@example.test',admin)
+        self.assertIn('Active',admin)
+        self.service.provider.remove(offer['id'])
+        self.assertIn('Removed',self.request('GET','/admin/watches')[1])
+        watch['state']='deleted'
+        self.service.store.put('watches',watch)
+        self.assertNotIn('row@example.test',self.request('GET','/admin/watches')[1])
+        self.assertNotIn('row@example.test',self.request('GET','/home')[1])
+
+    def test_delete_watch_requires_csrf_and_routes_to_service(self):
+        data=json.dumps({'watch_id':'w1'})
+        self.assertEqual(self.request('POST','/watches/delete',data,{'Content-Type':'application/json'})[0],403)
+        headers={'Content-Type':'application/json','X-CSRF-Token':self.server.csrf_token}
+        with patch.object(self.service,'delete_watch',create=True) as delete:
+            conn=http.client.HTTPConnection('127.0.0.1',self.server.server_port)
+            conn.request('POST','/watches/delete',data,headers)
+            response=conn.getresponse()
+            self.assertEqual((response.status,response.getheader('Location')),(303,'/admin/watches'))
+            response.read();conn.close()
+            delete.assert_called_once_with('w1')
+        self.assertEqual(self.request('POST','/watches/delete','{"watch_id":"w1","unknown":1}',headers)[0],400)
+
+    def test_log_diagnostics_do_not_embed_client_mail_or_credential_values(self):
+        secret='test_distinct_private_payment_reference'
+        body_secret='private message body not for daemon page'
+        self.service.store.put('attempts',{'id':'a1','status':'confirmed','client':{'payment_reference':secret},
+            'result':{'status':'confirmed','reason_code':'booking_confirmed'}})
+        self.service.store.put('provider_bookings',{'id':'b1','offer_id':'o1','status':'confirmed',
+            'client':{'payment_reference':secret,'password':'private-password'}})
+        self.service.store.put('traces',{'id':'t1','name':'make_booking',
+            'arguments':{'client':{'payment_reference':secret},'message':body_secret},
+            'result':{'status':'confirmed','reason_code':'booking_confirmed','details':secret}})
+        self.service.store.put('episodes',{'id':'e1','state':'confirmed',
+            'history':[{'text':body_secret,'output':json.dumps({'payment_reference':secret})}],
+            'configuration':{'password':'private-password'}})
+        status, log = self.request('GET','/log')
+        self.assertEqual(status,200)
+        for private in (secret,body_secret,'private-password'):
+            self.assertNotIn(private,log)
+        self.assertIn('make_booking',log)
+        self.assertIn('booking_confirmed',log)
+        self.assertIn('/api/state',log)
 
     def test_json_rejects_wrong_type_and_unknown_fields(self):
         headers = {'Content-Type':'application/json', 'X-CSRF-Token':self.server.csrf_token}
