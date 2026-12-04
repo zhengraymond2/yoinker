@@ -2,7 +2,6 @@
 import argparse
 from datetime import date, timedelta
 import json
-import os
 import sys
 
 
@@ -81,15 +80,15 @@ def main(argv=None):
             finally:
                 server.server_close()
         elif args.command == 'worker':
-            from .agent import OpenAIModel, ScriptedModel
+            from .openrouter import configured_model
             from .worker import Worker
             if not 1 <= args.tool_budget <= 100:
                 raise ValueError('--tool-budget must be from 1 through 100')
             if not 0.05 <= args.poll_interval <= 60:
                 raise ValueError('--poll-interval must be from 0.05 through 60 seconds')
-            model = ScriptedModel() if args.scripted else OpenAIModel() if os.environ.get('OPENAI_API_KEY') else None
+            model = configured_model(scripted=args.scripted)
             print('Worker: ' + ('SCRIPTED SOFTWARE DEMO (no model quality evidence)' if args.scripted else
-                  'real OpenAI tool-calling model' if model else 'model unconfigured; replies wait until configured and resumed'),flush=True)
+                  'real OpenRouter tool-calling agent ('+model.model+')' if model else 'OpenRouter unconfigured; set OPENROUTER_API_KEY and resume waiting episodes'),flush=True)
             print('Email: '+service.mail_status['mode']+' — '+service.mail_status['reason'],flush=True)
             Worker(service,model=model,tool_budget=args.tool_budget).run(poll_interval=args.poll_interval)
         return 0
