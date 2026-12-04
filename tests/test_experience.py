@@ -19,6 +19,12 @@ class ExperienceTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.service = Service(Store(self.tmp.name + '/lab.sqlite'), mail_transport=SimulatedMailTransport())
         self.server = make_server(self.service, port=0)
+        self.user = {'id':'google_http_fixture','google_sub':'http_fixture','name':'HTTP Learner',
+                     'email':'learner@example.test','phone':'','address':'','preferences':'','arrival_time':''}
+        self.service.store.put('accounts',self.user)
+        token, session = self.server.accounts.new_session(self.user['id'])
+        self.cookie = 'reservation_session=' + token
+        self.server.csrf_token = session['csrf']
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
@@ -30,7 +36,7 @@ class ExperienceTests(unittest.TestCase):
 
     def request(self, method, path, body=None, headers=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port)
-        conn.request(method, path, body=body, headers=headers or {})
+        conn.request(method, path, body=body, headers={'Cookie':self.cookie, **(headers or {})})
         response = conn.getresponse()
         result = response.status, response.read().decode()
         conn.close()
@@ -41,7 +47,7 @@ class ExperienceTests(unittest.TestCase):
         status, home = self.request('GET', '/home')
         self.assertEqual(status, 200)
         self.assertIn('Create a reservation watch', home)
-        self.assertIn('rwen6228@gmail.com', home)
+        self.assertNotIn('name="email"', home)
         self.assertNotIn('sam@example.test', home)
         self.assertNotIn('Local inbox', home)
         self.assertNotIn('action="/reply"', home)
@@ -204,9 +210,9 @@ class ExperienceTests(unittest.TestCase):
             self.assertNotIn('Daemon is running with real email transport',body)
 
     def test_successful_mutations_redirect_to_their_own_route(self):
-        headers={'Content-Type':'application/json','X-CSRF-Token':self.server.csrf_token}
+        headers={'Content-Type':'application/json','X-CSRF-Token':self.server.csrf_token,'Cookie':self.cookie}
         watch={'location':'Lake','start_date':'2030-06-01','end_date':'2030-06-02',
-               'group_size':2,'client':{'email':'learner@example.test'}}
+               'group_size':2}
         conn=http.client.HTTPConnection('127.0.0.1',self.server.server_port)
         conn.request('POST','/watches',json.dumps(watch),headers)
         response=conn.getresponse()
@@ -309,7 +315,7 @@ class ExperienceTests(unittest.TestCase):
     def test_html_escapes_user_content(self):
         self.service.create_watch({'location':'<script>alert(1)</script>', 'start_date':'2030-06-01',
             'end_date':'2030-06-02','group_size':2,'vehicle_type':'tent','vehicle_length':0,
-            'client':{'name':'Learner','email':'learner@example.test'}})
+            'client':{'name':'Learner','email':'learner@example.test'}}, user_id=self.user['id'])
         _, body = self.request('GET', '/home')
         self.assertNotIn('<script>alert(1)</script>', body)
         self.assertIn('&lt;script&gt;', body)

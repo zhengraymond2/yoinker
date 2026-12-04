@@ -14,6 +14,7 @@ from .validators import user_details_message
 
 
 CLIENT_PROPERTIES = {
+    'address': {'type':['string','null']},
     'name': {'type':['string','null']}, 'email': {'type':['string','null']},
     'phone': {'type':['string','null']}, 'group_size': {'type':['integer','null']},
     'vehicle_type': {'type':['string','null'], 'enum':['tent','car','rv',None]},

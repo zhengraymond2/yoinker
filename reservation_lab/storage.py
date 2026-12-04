@@ -17,7 +17,7 @@ from .domain import clean_text
 RECORD_TABLES = ('watches', 'offers', 'clients', 'conversations', 'messages', 'attempts', 'traces', 'episodes',
                  'daemon_logs', 'mail_receipts', 'mail_cursors', 'app_meta')
 PROVIDER_TABLES = ('provider_offers', 'provider_bookings', 'provider_submissions')
-ACCOUNT_TABLES = ('accounts', 'payment_methods')
+ACCOUNT_TABLES = ('accounts', 'sessions', 'payment_methods')
 
 
 def _safe_log_details(value, depth=0):

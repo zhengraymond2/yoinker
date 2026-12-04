@@ -7,7 +7,7 @@ name = "reservation-lab"
 version = "0.1.0"
 description = "A local, event-driven reservation-agent learning lab with simulated providers and honest evals"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["google-auth[requests]>=2.40,<3", "stripe>=14,<15"]
 
 [project.scripts]
 reservation-lab = "reservation_lab.__main__:main"

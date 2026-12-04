@@ -7,7 +7,7 @@ from datetime import date
 import math
 import re
 
-CLIENT_FIELDS = frozenset({'name', 'email', 'phone', 'group_size', 'vehicle_type', 'vehicle_length', 'payment_reference', 'arrival_time'})
+CLIENT_FIELDS = frozenset({'name', 'email', 'phone', 'address', 'group_size', 'vehicle_type', 'vehicle_length', 'payment_reference', 'arrival_time'})
 SCENARIOS = frozenset({'success', 'unavailable', 'incompatible', 'missing_information', 'payment_failed', 'disappears', 'technical_error', 'response_lost'})
 VEHICLE_TYPES = ('tent', 'car', 'rv')
 
@@ -75,7 +75,7 @@ def validate_client(data, partial=False):
     explicitly marks an update; neither mode invents missing client fields.
     """
     result = _mapping(data, CLIENT_FIELDS)
-    limits = {'name':120, 'email':254, 'phone':40, 'payment_reference':81, 'arrival_time':5}
+    limits = {'name':120, 'email':254, 'phone':40, 'address':1000, 'payment_reference':81, 'arrival_time':5}
     for field, maximum in limits.items():
         if field in result:
             result[field] = clean_text(result[field], field, maximum)

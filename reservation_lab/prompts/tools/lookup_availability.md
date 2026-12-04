@@ -16,6 +16,7 @@ An object containing exactly:
 | `name` | string or null; at most 120 characters. |
 | `email` | string or null; email-shaped, at most 254 characters. |
 | `phone` | string or null; empty means unknown; otherwise 3–40 telephone characters (digits, spaces, +, parentheses, dots, hyphens). |
+| `address` | string or null; mailing/street address, at most 1000 characters; empty means unknown. |
 | `group_size` | integer or null; 1–20, never a boolean. |
 | `vehicle_type` | string or null; `tent`, `car` or `rv`. |
 | `vehicle_length` | integer or null; 0–60 feet, never a boolean. |
