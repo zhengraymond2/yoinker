@@ -330,8 +330,8 @@ class ExperienceTests(unittest.TestCase):
         self.assertTrue(grade(expected,snapshot,[]))
 
     def test_failed_model_setup_does_not_claim_model_quality_evidence(self):
-        with patch.dict(os.environ, {'OPENAI_API_KEY':'test-configured-only'}):
-            with patch('reservation_lab.agent.OpenAIModel',side_effect=RuntimeError('SDK unavailable')):
+        with patch.dict(os.environ, {'OPENROUTER_API_KEY':'test-configured-only'}):
+            with patch('reservation_lab.openrouter.OpenRouterModel',side_effect=RuntimeError('Provider unavailable')):
                 report = run_evals('dev')
         self.assertEqual(report['status'],'failed')
         self.assertFalse(report['model_quality_evidence'])
