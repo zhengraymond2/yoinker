@@ -58,6 +58,35 @@ class ExperienceTests(unittest.TestCase):
         self.assertIn('action="/offers"',admin)
         self.assertNotIn('action="/reply"',admin)
 
+    def test_removed_openings_have_muted_rows_and_remain_visible(self):
+        offer=self.service.provider.expose({'location':'Gray Lake','start_date':'2030-06-01','end_date':'2030-06-02'})
+        self.assertIn('<tr class="opening active">',self.request('GET','/admin/watches')[1])
+        self.service.provider.remove(offer['id'])
+        admin=self.request('GET','/admin/watches')[1]
+        self.assertIn('<tr class="opening removed">',admin)
+        self.assertIn(offer['id'],admin)
+        self.assertIn('Removed',admin)
+        self.assertIn('title="Remove opening for Gray Lake" disabled',admin)
+
+    def test_log_refresh_is_scoped_and_receives_new_activity(self):
+        status, log = self.request('GET','/log')
+        self.assertEqual(status,200)
+        self.assertIn('src="/static/log.js"',log)
+        self.assertIn('Updates every second',log)
+        self.assertIn('id="log-events"',log)
+        for path in ('/home','/admin/watches'):
+            self.assertNotIn('/static/log.js',self.request('GET',path)[1])
+        status, script = self.request('GET','/static/log.js')
+        self.assertEqual(status,200)
+        self.assertIn('setInterval(refresh, 1000)',script)
+        self.assertIn("fetch('/api/log'",script)
+        before=json.loads(self.request('GET','/api/log')[1])['events']
+        event=self.service.store.log('watch_created','Fresh activity <script>unsafe</script>')
+        after=json.loads(self.request('GET','/api/log')[1])['events']
+        self.assertNotIn(event['id'],[row['id'] for row in before])
+        self.assertEqual(after[0]['id'],event['id'])
+        self.assertEqual(after[0]['message'],'Fresh activity <script>unsafe</script>')
+
     def test_log_events_are_readable_recent_first_and_escaped(self):
         original = self.service.snapshot
         def snapshot():
