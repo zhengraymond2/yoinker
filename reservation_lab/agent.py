@@ -5,6 +5,7 @@ current-client validation, explicit authorization, budgets and durable submissio
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import time
 
 from .domain import clean_text, validate_client
@@ -64,6 +65,18 @@ class Agent:
             raise ValueError('tool_budget must be an integer from 1 through 100')
         self.store, self.provider, self.model, self.tool_budget = store, provider, model, tool_budget
         self.service = Service(store, provider)
+
+    def available_tools(self, episode):
+        """Expose only tool contracts read by this episode through open_prompt.
+
+        Capabilities are derived from the persisted resource manifest, not from
+        event types, booking statuses or application-selected workflow stages.
+        A new episode starts with only the prompt reader, even after recovery.
+        """
+        resources={resource for opened in episode.get('opened_prompts',[])
+                   for resource in opened.get('resources',[]) if isinstance(resource,str)}
+        return deepcopy([tool for tool in TOOL_SCHEMAS if tool['name']=='open_prompt'
+                         or 'tools/'+tool['name']+'.md' in resources])
 
     def _context(self, conversation, episode):
         client = self.store.get('clients', conversation['client_id'])
@@ -197,9 +210,11 @@ class Agent:
             if episode.get('message_id') and conversation.get('latest_inbound_id')!=episode['message_id']:
                 return self._stop(episode,'superseded',preserve_conversation=True)
             context = self._context(conversation, episode)
+            tools=self.available_tools(episode)
+            exposed_names=frozenset(tool['name'] for tool in tools)
             started = time.monotonic()
             try:
-                response = self.model.respond(context, episode['history'], TOOL_SCHEMAS)
+                response = self.model.respond(context, episode['history'], tools)
                 if not isinstance(response, dict) or not isinstance(response.get('calls', []), list):
                     raise ValueError('Model returned invalid response')
             except Exception as exc:
@@ -233,6 +248,8 @@ class Agent:
                     'result':{'status':'outcome_unknown','reason_code':'tool_execution_interrupted'},
                     'created_at':self.store.clock(),'seconds':None,'sequence':episode['tool_calls']})
                 try:
+                    if name not in exposed_names:
+                        raise ValueError('Tool was not exposed; open its prompt guide before using it')
                     result, stop_state = self._tool(name, arguments, context, episode,
                         {'trace_id':trace_id,'call_id':call.get('id',new_id()) if isinstance(call,dict) else new_id(),'started':before})
                 except (ValueError, TypeError, KeyError) as exc:

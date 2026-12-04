@@ -81,6 +81,9 @@ class ScriptedModel:
                     call=('make_booking',{'offer_id':context['offer']['id'],'authorization':{'message_id':context['latest_email']['id'],'client_version':context['client_version'],'quote':context['latest_email']['body']}})
             else:
                 call=('finish',{'outcome':'stopped','reason':'Fixture has no further planned action.'})
+        exposed={tool['name'] for tool in tools}
+        if call[0] not in exposed:
+            call=('open_prompt',{'name':'reservation' if call[0] in {'lookup_availability','make_booking'} else 'outcome'})
         return {'calls':[{'id':new_id(),'name':call[0],'arguments':call[1]}],'text':'','usage':None}
 
     @staticmethod
