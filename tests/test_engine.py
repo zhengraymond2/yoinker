@@ -163,8 +163,8 @@ class EngineTests(unittest.TestCase):
                 service.reply(conversation_id,'Actually ten guests',{'group_size':10},authorize=True,offer_id=offer_id)
                 return {'calls':[{'id':'stale','name':'lookup_availability','arguments':{'offer_id':offer_id,'client':context['client']}}]}
         result = self.run_event(self.reply(),budget=1,model=UpdatingModel())
-        self.assertEqual(result['state'],'budget_exhausted')
-        self.assertEqual(self.store.list('traces')[0]['result']['reason_code'],'client_changed')
+        self.assertEqual(result['state'],'superseded')
+        self.assertEqual(self.store.list('traces')[0]['result']['reason_code'],'newer_reply')
         self.assertEqual(self.store.get('clients',self.watch['client_id'])['details']['group_size'],10)
         self.assertEqual(self.provider.bookings(),[])
 
@@ -357,3 +357,49 @@ class EngineTests(unittest.TestCase):
         watch['preferences']='Quiet site if available'
         self.store.put('watches',watch)
         self.assertEqual(self.run_event(self.reply())['state'],'confirmed')
+
+    def test_new_plain_text_reply_supersedes_inflight_booking_decision(self):
+        service=self.service; conversation_id=self.conversation['id']
+        for newer_text in ('There will be eight. Only book if all fit.','Please stop; do not book.'):
+            with self.subTest(newer_text=newer_text):
+                event=self.reply()
+                newest=[]
+                class ReplyDuringDecision(ScriptedModel):
+                    def respond(self,context,history,tools):
+                        response=super().respond(context,history,tools)
+                        if response['calls'][0]['name']=='make_booking':
+                            newest.append(service.reply(conversation_id,newer_text))
+                        return response
+                episode=self.run_event(event,model=ReplyDuringDecision())
+                self.assertEqual(episode['state'],'superseded')
+                self.assertEqual(self.provider.bookings(),[])
+                self.assertEqual(self.store.list('attempts'),[])
+                conversation=self.store.get('conversations',conversation_id)
+                self.assertEqual(conversation['state'],'queued')
+                self.assertIsNone(conversation['authorization'])
+                self.assertTrue(any(e['id']==newest[0]['id'] for e in self.store.events()))
+                self.assertEqual(self.run_event(newest[0])['state'],'authorization_required')
+                self.assertEqual(self.provider.bookings(),[])
+
+    def test_unchecked_authorization_revokes_prior_authorization(self):
+        self.reply()
+        self.assertIsNotNone(self.store.get('conversations',self.conversation['id'])['authorization'])
+        event=self.service.reply(self.conversation['id'],'Please wait before booking.',authorize=False)
+        self.assertIsNone(self.store.get('conversations',self.conversation['id'])['authorization'])
+        self.assertEqual(self.run_event(event)['state'],'authorization_required')
+        self.assertEqual(self.provider.bookings(),[])
+
+    def test_booking_watermark_is_rechecked_at_transaction_boundary(self):
+        service=self.service; conversation_id=self.conversation['id']
+        class ReplyAtBookingBoundary(Agent):
+            def _book(self,conversation,context,episode):
+                service.reply(conversation_id,'Please stop before submission.')
+                return super()._book(conversation,context,episode)
+        event=self.reply()
+        episode=ReplyAtBookingBoundary(self.store,self.provider,ScriptedModel()).run(conversation_id,event['id'])
+        self.assertEqual(episode['state'],'superseded')
+        booking_trace=next(t for t in self.store.list('traces') if t['name']=='make_booking')
+        self.assertEqual(booking_trace['result'],{'status':'needs_information','reason_code':'newer_reply'})
+        self.assertEqual(self.store.list('attempts'),[])
+        self.assertEqual(self.provider.bookings(),[])
+        self.assertEqual(self.store.get('conversations',conversation_id)['state'],'queued')

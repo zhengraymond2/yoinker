@@ -106,6 +106,8 @@ class Service:
         authorization requires ``authorize=True`` and this conversation's exact
         ``offer_id``. Plain “book it” cannot grant authorization. Updated details
         invalidate earlier version-specific authorization unless renewed here.
+        Every actionable reply requires explicit authorization renewal: an unchecked
+        authorize flag revokes prior authorization even when details are unchanged.
         At least one outbound message in the conversation must be delivered.
         After confirmed/uncertain submission, follow-up text is accepted read-only:
         edits and authorization are ignored and flagged in the event payload.
@@ -136,12 +138,16 @@ class Service:
                 client.update(details=details, version=client['version']+1)
                 self.store.put('clients', client, conn)
                 conversation['authorization'] = None
+            if not read_only:
+                conversation['authorization'] = None
             if authorize and not read_only:
                 conversation['authorization'] = {'offer_id': offer_id, 'client_version': client['version']}
             message = {'id': new_id(), 'conversation_id': conversation_id, 'direction': 'inbound',
                        'body': text, 'status': 'received', 'created_at': self.store.clock(),
                        'read_only': read_only, 'ignored_changes': read_only and bool(updates or authorize)}
             self.store.put('messages', message, conn)
+            conversation['inbound_revision'] = conversation.get('inbound_revision', 0) + 1
+            conversation['latest_inbound_id'] = message['id']
             if not read_only:
                 conversation['state'] = 'queued'
             self.store.put('conversations', conversation, conn)

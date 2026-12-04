@@ -133,6 +133,7 @@ class Agent:
         return {'episode_id':episode['id'],'offer':offer,'watch':public_watch,'client':client['details'],
                 'client_version':client['version'],'authorized':authorized,
                 'conversation_state':conversation['state'],
+                'inbound_revision':conversation.get('inbound_revision',0),
                 'messages':[{'direction':m['direction'],'body':m['body'],'status':m['status']}
                             for m in self.store.list('messages') if m['conversation_id']==conversation['id']
                             and not (m['direction']=='inbound' and m.get('read_only'))]}
@@ -273,6 +274,8 @@ class Agent:
                     self.store.put('traces',trace,conn)
                     self.store.put('episodes',episode,conn)
                 if stop_state:
+                    if stop_state == 'superseded':
+                        return self._stop(episode,stop_state,'A newer reply superseded this episode. No booking was submitted; the queued reply will be processed.',preserve_conversation=True)
                     if name == 'contact_user':
                         return self._stop(episode, stop_state)
                     return self._stop(episode,stop_state,self._outcome_message(result))
@@ -311,6 +314,8 @@ class Agent:
         if not isinstance(arguments,dict):
             raise ValueError('Tool arguments must be an object')
         conversation = self.store.get('conversations',episode['conversation_id'])
+        if conversation.get('inbound_revision',0) != context['inbound_revision']:
+            return {'status':'needs_information','reason_code':'newer_reply'}, 'superseded'
         if name == 'contact_user':
             if set(arguments) != {'message'}:
                 raise ValueError('contact_user requires only message')
@@ -326,6 +331,9 @@ class Agent:
             result = {'status':'queued','conversation_id':conversation['id'],'reason_code':'message_queued'}
             execution = execution or {'trace_id':new_id(),'call_id':new_id(),'started':time.monotonic()}
             with self.store.transaction() as conn:
+                conversation = self.store.get('conversations',conversation['id'],conn)
+                if conversation.get('inbound_revision',0) != context['inbound_revision']:
+                    return {'status':'needs_information','reason_code':'newer_reply'}, 'superseded'
                 self.service._queue_message(conn,conversation['id'],message,'contact:'+episode['id'])
                 conversation = self.store.get('conversations',conversation['id'],conn)
                 conversation['state'] = state
@@ -355,6 +363,9 @@ class Agent:
             incoming = {k:v for k,v in arguments['client'].items() if v is not None}
             incoming = validate_client(incoming, partial=True)
             with self.store.transaction() as conn:
+                conversation = self.store.get('conversations',conversation['id'],conn)
+                if conversation.get('inbound_revision',0) != context['inbound_revision']:
+                    return {'status':'needs_information','reason_code':'newer_reply'}, 'superseded'
                 client = self.store.get('clients',conversation['client_id'],conn)
                 if client['version'] != context['client_version']:
                     return {'status':'failed','reason_code':'client_changed','available':False,'compatible':False,'missing_fields':[]}, None
@@ -375,6 +386,8 @@ class Agent:
         with self.store.transaction() as conn:
             client = self.store.get('clients',conversation['client_id'],conn)
             conversation = self.store.get('conversations',conversation['id'],conn)
+            if conversation.get('inbound_revision',0) != context['inbound_revision']:
+                return {'status':'needs_information','reason_code':'newer_reply'}, 'superseded'
             authorization = conversation.get('authorization')
             if not authorization or authorization != {'offer_id':conversation['offer_id'],'client_version':client['version']}:
                 return {'status':'needs_information','reason_code':'authorization_required'}, None
