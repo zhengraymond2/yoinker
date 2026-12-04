@@ -6,6 +6,7 @@ from pathlib import Path
 from reservation_lab.domain import clean_text, validate_watch, validate_offer, validate_client
 from reservation_lab.storage import Store
 from reservation_lab.provider import FakeReservationClient, ReservationClient
+from reservation_lab.service import Service
 
 
 class FoundationTests(unittest.TestCase):
@@ -118,6 +119,51 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(self.provider.search(dict(self.offer_data, vehicle_length=7)), [])
         with self.assertRaises(ValueError):
             self.provider.search(dict(self.offer_data, start_date='tomorrow'))
+
+    def test_search_requires_full_date_containment_with_equal_boundaries_allowed(self):
+        opening = self.provider.expose(dict(self.offer_data, start_date='2026-12-29', end_date='2027-01-05'))
+        cases = [
+            ('strict subset across year', '2026-12-30', '2027-01-04', True),
+            ('equal arrival', '2026-12-29', '2027-01-03', True),
+            ('equal departure', '2026-12-31', '2027-01-05', True),
+            ('equal range', '2026-12-29', '2027-01-05', True),
+            ('arrival outside', '2026-12-28', '2027-01-02', False),
+            ('departure outside', '2027-01-02', '2027-01-06', False),
+            ('opening narrower than watch', '2026-12-28', '2027-01-06', False),
+            ('disjoint before', '2026-12-25', '2026-12-28', False),
+            ('disjoint after', '2027-01-06', '2027-01-08', False),
+        ]
+        for label, start, end, matches in cases:
+            with self.subTest(label=label):
+                found = self.provider.search(dict(self.offer_data, start_date=start, end_date=end))
+                self.assertEqual([offer['id'] for offer in found], [opening['id']] if matches else [])
+
+    def test_poll_notifies_once_for_covering_opening_using_requested_stay_dates(self):
+        service = Service(self.store, self.provider)
+        watch = service.create_watch(dict(self.offer_data, group_size=2, client=self.client))
+        opening = self.provider.expose(dict(self.offer_data, start_date='2026-12-29', end_date='2027-01-05'))
+        self.assertEqual(service.poll(), 1)
+        self.assertEqual(service.poll(), 0)
+        messages = self.store.list('messages')
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0]['status'], 'queued')
+        self.assertEqual(messages[0]['body'], 'Pine Cove\nJanuary 1, 2027 – January 3, 2027')
+        self.assertEqual(len(self.store.list('conversations')), 1)
+        self.assertEqual(self.store.list('conversations')[0]['watch_id'], watch['id'])
+        self.assertEqual(self.store.list('conversations')[0]['offer_id'], opening['id'])
+        selected = self.store.get('offers', opening['id'])
+        self.assertEqual((selected['start_date'], selected['end_date']), ('2026-12-29', '2027-01-05'))
+
+    def test_covering_openings_still_require_location_inventory_and_compatibility(self):
+        window = dict(self.offer_data, start_date='2026-12-29', end_date='2027-01-05')
+        matching = self.provider.expose(dict(window, location='pine cove'))
+        inactive = self.provider.expose(window)
+        self.provider.remove(inactive['id'])
+        for update in ({'expires_at':self.now}, {'scenario':'unavailable'}, {'location':'Other Lake'},
+                       {'max_group_size':1}, {'vehicle_types':['rv']}, {'max_vehicle_length':3}):
+            self.provider.expose(dict(window, **update))
+        found = self.provider.search(dict(self.offer_data, group_size=2, vehicle_type='car', vehicle_length=4))
+        self.assertEqual([offer['id'] for offer in found], [matching['id']])
 
     def test_missing_geometry_is_vendor_reported(self):
         offer = self.provider.expose(dict(self.offer_data, required_fields=[]))

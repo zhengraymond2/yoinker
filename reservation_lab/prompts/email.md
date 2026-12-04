@@ -7,7 +7,7 @@ Interpret the customer's email yourself. There is no reply-command language, exa
 - `latest_email`: the latest stored inbound message, with `id`, raw decoded `body`, `sender`, `email_message_id`, `in_reply_to`, `references`, `booking_eligible` and available transport metadata. `id` is the local message identifier for booking evidence; it is not the email header Message-ID.
 - `messages`: this conversation's email history, including identifiers, directions, bodies, delivery statuses, senders, timestamps and available header metadata. Distinguish the newest customer text from quoted/forwarded material. Queued outgoing text has not necessarily been sent.
 - `watch`: requested location, arrival/departure dates, group size, vehicle type/length and preferences. Use it to interpret a reply and identify hard conditions.
-- `offer`: the selected opening, including its location and dates. Only its `id` may be used in tool calls.
+- `offer`: the selected opening, including its location and dates. Its availability window may contain the watch's requested stay; the watch dates remain the intended reservation dates, so never expand the stay to the whole opening window. Only its `id` may be used in tool calls.
 - `client`: persisted known customer details. `client_version` identifies their current revision. `conversation_state`, `inbound_revision` and `episode_id` describe the bounded application episode. `watch_state`, `read_only` and `booking_attempts` expose known application state and prior outcomes; they are not hidden provider truth.
 
 For `read_only` follow-ups, answer through `contact_user` using known outcomes. Do not edit client facts or resubmit a submitted, confirmed or uncertain booking. Preserve uncertainty when confirmation is unavailable.

@@ -89,10 +89,14 @@ class FakeReservationClient:
         return {key:value for key,value in offer.items() if key not in {'scenario', 'created_at'}}
 
     def search(self, watch: dict) -> list[dict]:
-        """Return active unexpired openings matching location and exact date range.
+        """Return active unexpired openings covering the watch's full stay.
 
-        ``watch`` supplies location/start_date/end_date; group and vehicle
-        known compatibility constraints filter search results; lookup and booking
+        ``watch`` supplies location and ISO start_date/end_date strings. A match
+        requires opening.start_date <= watch.start_date and
+        watch.end_date <= opening.end_date; equal boundaries are allowed.
+        The opening is an availability window, not a request to extend the stay.
+        Known group and vehicle compatibility constraints filter search results;
+        lookup and booking
         authoritatively revalidate the selected offer.
         Search never triggers scenario side effects or reveals scenario names.
         """
@@ -105,7 +109,11 @@ class FakeReservationClient:
         for offer in self.inventory():
             if known.get('group_size', 1) > offer['max_group_size'] or ('vehicle_type' in known and known['vehicle_type'] not in offer['vehicle_types']) or known.get('vehicle_length', 0) > offer['max_vehicle_length']:
                 continue
-            if offer['active'] and offer['expires_at'] > self.store.clock() and offer['scenario'] != 'unavailable' and offer['location'].casefold() == watch['location'].strip().casefold() and all(offer[key] == watch[key] for key in ('start_date', 'end_date')):
+            if (offer['active'] and offer['expires_at'] > self.store.clock()
+                    and offer['scenario'] != 'unavailable'
+                    and offer['location'].casefold() == watch['location'].strip().casefold()
+                    and offer['start_date'] <= watch['start_date']
+                    and watch['end_date'] <= offer['end_date']):
                 result.append(self._public(offer))
         return result
 

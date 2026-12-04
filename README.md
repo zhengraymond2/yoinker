@@ -95,6 +95,8 @@ The application uses certificate-verified encrypted SMTP/IMAP connections. Only 
 | Inspect traces / recover | `/log` → **State, tool traces and recovery** shows attempts, tool arguments/results, jobs and episodes. Recoverable model/budget stops have a resume button; uncertain bookings cannot blindly resubmit. |
 | Reset | Stop the worker, then `/admin/watches` → **Reset learning environment**, or `python -m reservation_lab --db lab.sqlite reset`. This clears all local application and fake-provider state. |
 
+An opening matches a watch when its availability window covers the complete requested stay: `opening.start_date <= watch.start_date` and `watch.end_date <= opening.end_date`. Equal boundaries are allowed; partial overlap is insufficient. For example, a January 1–10 opening matches a January 3–5 watch. Notifications retain the requested January 3–5 stay rather than expanding it to the opening's window. Location, group/vehicle compatibility, active inventory and expiry checks still apply.
+
 ### Reply to an email
 
 Reply directly to a notification using your normal email client. The threading headers identify the conversation; the configured LLM interprets your complete decoded email alongside the watch request, selected opening, known customer details and email history. No command syntax or exact confirmation phrase is required. For example, “Please reserve Cedar Cove for June 8–10 for our party of three” can convey permission when those details match the conversation. Questions, refusals, quoted old consent and unresolved conditions do not grant permission. If the intended opening or dates are unclear, the agent asks and waits.
