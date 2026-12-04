@@ -80,15 +80,19 @@ class FakeReservationClient:
         """Return active unexpired openings matching location and exact date range.
 
         ``watch`` supplies location/start_date/end_date; group and vehicle
-        compatibility are authoritatively checked by lookup and booking.
+        known compatibility constraints filter search results; lookup and booking
+        authoritatively revalidate the selected offer.
         Search never triggers scenario side effects or reveals scenario names.
         """
         required = ('location', 'start_date', 'end_date')
         if not isinstance(watch, dict) or any(not isinstance(watch.get(key), str) for key in required):
             raise ValueError('search requires location and ISO start/end dates')
+        known = validate_client({key:watch[key] for key in ('group_size', 'vehicle_type', 'vehicle_length') if key in watch})
         watch = validate_offer({key:watch[key] for key in required})
         result = []
         for offer in self.inventory():
+            if known.get('group_size', 1) > offer['max_group_size'] or ('vehicle_type' in known and known['vehicle_type'] not in offer['vehicle_types']) or known.get('vehicle_length', 0) > offer['max_vehicle_length']:
+                continue
             if offer['active'] and offer['expires_at'] > self.store.clock() and offer['scenario'] != 'unavailable' and offer['location'].casefold() == watch['location'].strip().casefold() and all(offer[key] == watch[key] for key in ('start_date', 'end_date')):
                 result.append(self._public(offer))
         return result

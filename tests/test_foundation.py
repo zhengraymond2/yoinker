@@ -110,6 +110,15 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(changed['reason_code'], 'idempotency_conflict')
         self.assertEqual(len(self.provider.bookings()), 1)
 
+    def test_search_filters_known_compatibility_and_rejects_bad_dates(self):
+        self.provider.expose(dict(self.offer_data, max_group_size=2, vehicle_types=['car'], max_vehicle_length=6))
+        self.assertEqual(len(self.provider.search(dict(self.offer_data, group_size=2, vehicle_type='car', vehicle_length=4))), 1)
+        self.assertEqual(self.provider.search(dict(self.offer_data, group_size=3)), [])
+        self.assertEqual(self.provider.search(dict(self.offer_data, vehicle_type='rv')), [])
+        self.assertEqual(self.provider.search(dict(self.offer_data, vehicle_length=7)), [])
+        with self.assertRaises(ValueError):
+            self.provider.search(dict(self.offer_data, start_date='tomorrow'))
+
     def test_missing_geometry_is_vendor_reported(self):
         offer = self.provider.expose(dict(self.offer_data, required_fields=[]))
         lookup = self.provider.lookup_availability(offer['id'], {})
