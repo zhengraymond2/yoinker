@@ -26,9 +26,9 @@ class OpenRouterTests(unittest.TestCase):
         payload.update(extra)
         return io.BytesIO(json.dumps(payload).encode())
 
-    def test_missing_router_key_never_uses_openai_or_scripted_fallback(self):
+    def test_missing_router_key_requires_explicit_scripted_mode(self):
         module=self.adapter()
-        with patch.dict(os.environ,{'OPENAI_API_KEY':'old-provider-only'},clear=True):
+        with patch.dict(os.environ,{},clear=True):
             self.assertIsNone(module.configured_model())
             with self.assertRaisesRegex(ValueError,'OPENROUTER_API_KEY'):
                 module.OpenRouterModel()
@@ -196,7 +196,7 @@ class OpenRouterTests(unittest.TestCase):
 
     def test_real_evals_use_router_configuration_and_skip_without_router_key(self):
         self.adapter()
-        with patch.dict(os.environ,{'OPENAI_API_KEY':'legacy','OPENROUTER_MODEL':'custom/model'},clear=True):
+        with patch.dict(os.environ,{'OPENROUTER_MODEL':'custom/model'},clear=True):
             report=run_evals('dev')
         self.assertEqual(report['status'],'skipped')
         self.assertEqual(report['provider'],'openrouter')

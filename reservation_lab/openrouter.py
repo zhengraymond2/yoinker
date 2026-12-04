@@ -156,7 +156,6 @@ def configured_model(scripted=False, model=None):
 
     ``scripted=True`` is opt-in only. Without OPENROUTER_API_KEY this returns
     None, allowing the worker to persist a recoverable model_unconfigured state.
-    An OPENAI_API_KEY alone never substitutes a different provider or script.
     """
     if scripted:
         return ScriptedModel()

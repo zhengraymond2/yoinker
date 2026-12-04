@@ -58,6 +58,14 @@ class ExperienceTests(unittest.TestCase):
         self.assertIn('action="/offers"',admin)
         self.assertNotIn('action="/reply"',admin)
 
+    def test_local_reply_endpoint_is_removed(self):
+        headers={'Content-Type':'application/json','X-CSRF-Token':self.server.csrf_token}
+        before=self.service.snapshot()
+        status,body=self.request('POST','/reply',json.dumps({'conversation_id':'unused','text':'Book it'}),headers)
+        self.assertEqual(status,404)
+        self.assertEqual(body,'Not found')
+        self.assertEqual(self.service.snapshot(),before)
+
     def test_removed_openings_have_muted_rows_and_remain_visible(self):
         offer=self.service.provider.expose({'location':'Gray Lake','start_date':'2030-06-01','end_date':'2030-06-02'})
         self.assertIn('<tr class="opening active">',self.request('GET','/admin/watches')[1])
@@ -91,7 +99,7 @@ class ExperienceTests(unittest.TestCase):
     def test_sent_email_contents_are_readable_and_escaped(self):
         original=self.service.snapshot
         email={'to':'recipient@example.test','subject':'Opening <script>bad()</script>',
-               'body':'First line\n<script>body()</script>','content_source':'sent_snapshot'}
+               'body':'First line\n<script>body()</script>'}
         def snapshot():
             return dict(original(),daemon_logs=[{'id':'sent','kind':'email_sent',
                 'message':'Email accepted by SMTP server','created_at':1000,
@@ -114,18 +122,6 @@ class ExperienceTests(unittest.TestCase):
             body=self.request('GET','/log')[1]
         self.assertNotIn('Email contents',body)
         self.assertNotIn('body()&lt;/script&gt;',body)
-
-    def test_legacy_email_contents_are_identified_as_stored_not_exact_wire_body(self):
-        original=self.service.snapshot
-        def snapshot():
-            return dict(original(),daemon_logs=[{'id':'sent','kind':'email_sent',
-                'message':'Email accepted by SMTP server','created_at':1000,
-                'email':{'to':'recipient@example.test','subject':'Old email',
-                         'body':'Stored text','content_source':'legacy_stored'}}])
-        with patch.object(self.service,'snapshot',snapshot):
-            body=self.request('GET','/log')[1]
-        self.assertIn('Legacy stored message',body)
-        self.assertIn('exact sent content was not captured',body)
 
     def test_log_events_are_readable_recent_first_and_escaped(self):
         original = self.service.snapshot

@@ -136,9 +136,7 @@ def _email_contents(entry):
     email = entry.get('email')
     if entry.get('kind') != 'email_sent' or not isinstance(email,dict):
         return ''
-    provenance = '' if email.get('content_source') == 'sent_snapshot' else (
-        '<p class="muted small">Legacy stored message; exact sent content was not captured.</p>')
-    return '<details data-detail-kind="email"><summary>Email contents</summary>' + provenance + '<p><strong>To:</strong> ' + _e(email.get('to') or 'Not recorded') + '</p><p><strong>Subject:</strong> ' + _e(email.get('subject') or 'Not recorded') + '</p><pre>' + _e(email.get('body','')) + '</pre></details>'
+    return '<details data-detail-kind="email"><summary>Email contents</summary><p><strong>To:</strong> ' + _e(email.get('to') or 'Not recorded') + '</p><p><strong>Subject:</strong> ' + _e(email.get('subject') or 'Not recorded') + '</p><pre>' + _e(email.get('body','')) + '</pre></details>'
 
 
 def _log(state, csrf):
@@ -303,6 +301,10 @@ def make_server(service, host='127.0.0.1', port=8000):
         def do_POST(self):
             if not self.trusted_authority():
                 return
+            if self.path not in {'/watches','/watches/delete','/offers','/offers/remove','/resume','/reset'}:
+                self.close_connection = True
+                self.send(404,'Not found')
+                return
             try:
                 length = int(self.headers.get('Content-Length','0'))
                 if length < 0 or length > MAX_BODY:
@@ -357,18 +359,6 @@ def make_server(service, host='127.0.0.1', port=8000):
             elif path == '/offers/remove':
                 self.only(data,{'offer_id'})
                 service.provider.remove(data['offer_id'])
-            elif path == '/reply':
-                self.only(data,{'conversation_id','text','client_updates','authorize','offer_id'})
-                updates = data.get('client_updates',{} if is_json else '')
-                if not is_json:
-                    updates = json.loads(updates) if updates.strip() else {}
-                authorize = data.get('authorize',False)
-                if not is_json:
-                    authorize = authorize == 'true'
-                if type(authorize) is not bool:
-                    raise ValueError('authorize must be a boolean')
-                service.reply(data['conversation_id'],data['text'],client_updates=updates,
-                              authorize=authorize,offer_id=data.get('offer_id'))
             elif path == '/resume':
                 self.only(data,{'conversation_id'})
                 service.resume(data['conversation_id'])

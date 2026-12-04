@@ -46,12 +46,6 @@
       const summary = document.createElement('summary');
       summary.textContent = 'Email contents';
       details.append(summary);
-      if (entry.email.content_source !== 'sent_snapshot') {
-        const note = document.createElement('p');
-        note.className = 'muted small';
-        note.textContent = 'Legacy stored message; exact sent content was not captured.';
-        details.append(note);
-      }
       for (const [label, value] of [['To', entry.email.to], ['Subject', entry.email.subject]]) {
         const line = document.createElement('p');
         const heading = document.createElement('strong');

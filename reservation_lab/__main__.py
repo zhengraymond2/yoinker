@@ -54,7 +54,6 @@ def main(argv=None):
         store = Store(args.db)
         transport=SimulatedMailTransport() if getattr(args,'simulated_email',False) else SMTPIMAPTransport(MailSettings.from_env())
         service = Service(store, mail_transport=transport)
-        if args.command in {'web','worker'}: service.prepare_real_email()
         if args.command == 'init':
             if args.demo:
                 if store.list('watches') or service.provider.inventory():
