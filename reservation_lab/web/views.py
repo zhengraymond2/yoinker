@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 from html import escape
 from importlib.resources import files
 import json
+from urllib.parse import urlencode
 
 from ..service import EMAIL_LOG_KINDS
 
@@ -207,10 +208,11 @@ def _profile(user, csrf, config, methods):
     if not user:
         return '<p>Sign in to view your profile.</p>'
     fields = (_input('name', 'Name', user['name'], extra='required maxlength="120" autocomplete="name"')
-        + '<div><span class="muted small">Google email</span><p id="google-email">' + _e(user['email'])
-        + '</p><small>Managed by your Google account</small></div>'
+        + '<label>Google email<input type="email" id="google-email" value="' + _e(user['email'])
+        + '" readonly autocomplete="email" aria-describedby="google-email-note"><small id="google-email-note">Managed by your Google account</small></label>'
         + _input('phone', 'Phone', user.get('phone',''), 'tel', 'maxlength="40" autocomplete="tel"')
-        + '<label>Address<textarea name="address" maxlength="1000" autocomplete="street-address">' + _e(user.get('address','')) + '</textarea></label>'
+        + '<div><label for="profile-address">Address</label><input type="text" id="profile-address" name="address" value="' + _e(user.get('address',''))
+        + '" maxlength="1000" autocomplete="street-address" placeholder="Start typing your address"><p id="address-status" class="muted small" role="status" aria-live="polite"></p></div>'
         + '<label>Other preferences<textarea name="preferences" maxlength="1000">' + _e(user.get('preferences','')) + '</textarea></label>'
         + '<button>Save profile</button>')
     contacts = '<p class="muted small">Google sign-in supplies your name and email. Phone and address need your permission and may not be available in your Google account.</p><button type="button" class="quiet" id="google-contact-import" data-google-sub="' + _e(user['google_sub']) + '">Import phone and address from Google</button><p id="google-contact-status" role="status" aria-live="polite"></p>'
@@ -266,6 +268,10 @@ def render(service, csrf_token, notice='', page='home', *, user=None, account_co
     script += '<script src="/static/account.js" defer></script>'
     if account_config.get('client_id'):
         script += '<script src="https://accounts.google.com/gsi/client" defer></script>'
+    if page == 'profile' and account_config.get('maps_key'):
+        maps_query = urlencode({'key':account_config['maps_key'], 'loading':'async', 'libraries':'places',
+                                'v':'weekly', 'callback':'initAddressAutocomplete'})
+        script += '<script src="/static/address.js" defer></script><script id="google-maps-script" src="https://maps.googleapis.com/maps/api/js?' + _e(maps_query) + '" defer></script>'
     if page == 'profile' and account_config.get('stripe_key'):
         script += '<script src="https://js.stripe.com/v3/" defer></script><script src="/static/payment.js" defer></script>'
     meta = '<meta name="csrf-token" content="' + _e(csrf_token) + '"><meta name="google-client-id" content="' + _e(account_config.get('client_id','')) + '">'

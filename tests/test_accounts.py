@@ -23,7 +23,7 @@ class AccountTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.service = Service(Store(self.tmp.name + '/lab.sqlite'))
         self.env = patch.dict('os.environ', {'GOOGLE_CLIENT_ID':'client.apps.googleusercontent.com',
-            'STRIPE_SECRET_KEY':'', 'STRIPE_PUBLISHABLE_KEY':'', 'APP_ORIGIN':''})
+            'STRIPE_SECRET_KEY':'', 'STRIPE_PUBLISHABLE_KEY':'', 'APP_ORIGIN':'', 'GOOGLE_MAPS_API_KEY':''})
         self.env.start()
         self.server = make_server(self.service, port=0)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -167,13 +167,43 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(self.request('POST','/profile',change)[0],400)
         self.assertEqual(self.request('POST','/profile',{'name':'Changed'},csrf=False)[0],403)
 
-    def test_google_email_is_displayed_without_an_editable_form_control(self):
+    def test_google_email_is_a_readonly_textbox_without_a_submitted_name(self):
         self.login()
         body = self.request('GET','/profile')[1]
         self.assertIn('id="google-email"',body)
+        email_input = re.search(r'<input\b[^>]*id="google-email"[^>]*>',body)
+        self.assertIsNotNone(email_input)
+        self.assertIn('readonly',email_input[0])
         self.assertNotIn('name="email"',body)
         self.assertIn('Managed by your Google account',body)
         self.assertIn('id="google-contact-status"',body)
+
+    def test_address_uses_google_places_only_on_configured_profile(self):
+        self.login()
+        self.server.maps_api_key = 'fixture-maps-key'
+        self.request('POST','/profile',{'address':'123 Saved Street'})
+        status, body, headers = self.request('GET','/profile')
+        self.assertEqual(status,200)
+        self.assertIn('id="profile-address"',body)
+        self.assertIn('value="123 Saved Street"',body)
+        self.assertNotIn('<textarea name="address"',body)
+        self.assertIn('/static/address.js',body)
+        self.assertIn('https://maps.googleapis.com/maps/api/js?',body)
+        self.assertIn('key=fixture-maps-key',body)
+        self.assertIn('callback=initAddressAutocomplete',body)
+        self.assertIn('https://places.googleapis.com',headers['Content-Security-Policy'])
+        self.assertEqual(self.request('GET','/static/address.js')[0],200)
+        home = self.request('GET','/home')[1]
+        self.assertNotIn('fixture-maps-key',home)
+        self.assertNotIn('/static/address.js',home)
+
+    def test_address_remains_editable_when_maps_is_not_configured(self):
+        self.login()
+        body = self.request('GET','/profile')[1]
+        self.assertIn('id="profile-address"',body)
+        self.assertNotIn('https://maps.googleapis.com/maps/api/js',body)
+        self.assertEqual(self.request('POST','/profile',{'address':'Manual address'})[0],303)
+        self.assertIn('value="Manual address"',self.request('GET','/profile')[1])
 
     def test_home_is_scoped_to_account_and_logout_invalidates_session(self):
         self.login()

@@ -47,6 +47,12 @@ Missing mail credentials leave notifications **queued**, with a visible unconfig
 
 Sessions persist in SQLite as hashes of random tokens. Browser cookies are HttpOnly, SameSite=Lax, last at most seven days, and use Secure when APP_ORIGIN is HTTPS. Login rotates session and CSRF credentials; logout revokes the server session. Google ID/access tokens are never persisted or logged, and no browser localStorage token is used.
 
+### Address autocomplete on `/profile`
+
+Set `GOOGLE_MAPS_API_KEY` in local `.env` and restart the web server to enable Google's current Places Autocomplete dropdown. This browser API key is separate from `GOOGLE_CLIENT_ID`. In the same Google Cloud project, link [billing](https://console.cloud.google.com/billing?authuser=3), enable [Maps JavaScript API](https://console.cloud.google.com/apis/library/maps-backend.googleapis.com?authuser=3) and [Places API (New)](https://console.cloud.google.com/apis/library/places.googleapis.com?authuser=3), and create an API key in [Credentials](https://console.cloud.google.com/apis/credentials?authuser=3). Restrict it to these two APIs and website referrers `http://localhost:8000/*`, `http://127.0.0.1:8000/*` and your deployed origin as applicable. Maps Platform requests use Google's usage-based billing.
+
+The official widget supplies suggestions and keyboard navigation. Selecting a suggestion uses its formatted address; only that field is requested from Place Details. Saved addresses remain populated, including details imported from the Google account. Manual entry remains available if Maps is unconfigured or unavailable. The email field is a selectable, read-only text box with no submitted field name; the backend continues to reject email overrides.
+
 ### Apple Pay setup on `/profile`
 
 Set matching `STRIPE_PUBLISHABLE_KEY` and `STRIPE_SECRET_KEY` values in local `.env` (start with Stripe **test mode** keys). Apple Pay uses Stripe’s [Express Checkout Element](https://docs.stripe.com/elements/express-checkout-element/accept-a-payment) and a [SetupIntent](https://docs.stripe.com/api/setup_intents/create), saving a method for future user-present reservations. There is no charge, automatic booking or off-session payment authorization.

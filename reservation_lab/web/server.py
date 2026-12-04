@@ -43,7 +43,7 @@ def make_server(service, host='127.0.0.1', port=8000):
             self.send_header('Content-Length',str(len(encoded)))
             self.send_header('Cache-Control','no-store')
             self.send_header('X-Content-Type-Options','nosniff')
-            self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client https://js.stripe.com; connect-src 'self' https://accounts.google.com/gsi/ https://api.stripe.com https://*.stripe.com; frame-src https://accounts.google.com/gsi/ https://js.stripe.com https://hooks.stripe.com; img-src 'self' data: https://*.stripe.com; style-src 'unsafe-inline' https://accounts.google.com/gsi/style; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+            self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client https://js.stripe.com https://maps.googleapis.com https://maps.gstatic.com; connect-src 'self' https://accounts.google.com/gsi/ https://api.stripe.com https://*.stripe.com https://maps.googleapis.com https://places.googleapis.com https://maps.gstatic.com; frame-src https://accounts.google.com/gsi/ https://js.stripe.com https://hooks.stripe.com; img-src 'self' data: https://*.stripe.com https://maps.googleapis.com https://maps.gstatic.com; style-src 'unsafe-inline' https://accounts.google.com/gsi/style https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
             self.send_header('Referrer-Policy','strict-origin-when-cross-origin')
             self.send_header('Cross-Origin-Opener-Policy','same-origin-allow-popups')
             self.session_headers()
@@ -112,10 +112,11 @@ def make_server(service, host='127.0.0.1', port=8000):
                 self.ensure_session()
                 self.send(200,render(service,self.session['csrf'],page=self.path[1:],user=self.user,
                     account_config={'client_id':self.server.accounts.client_id, 'nonce':self.session['nonce'],
+                                    'maps_key':self.server.maps_api_key,
                                     'operator_enabled':not public_origin,
                                     'stripe_key':self.server.payments.publishable_key if self.server.payments.configured else ''},
                     payment_methods=self.server.payments.methods(self.user) if self.user and self.path == '/profile' else ()))
-            elif self.path in {'/static/log.js', '/static/account.js', '/static/payment.js'}:
+            elif self.path in {'/static/log.js', '/static/account.js', '/static/payment.js', '/static/address.js'}:
                 self.send(200,files('reservation_lab').joinpath(self.path[1:]).read_text(), 'text/javascript; charset=utf-8')
             elif self.path == '/api/log':
                 state = service.snapshot()
@@ -253,4 +254,5 @@ def make_server(service, host='127.0.0.1', port=8000):
     server.csrf_token = secrets.token_urlsafe(32)
     server.accounts = Accounts(service.store)
     server.payments = Payments(service.store)
+    server.maps_api_key = os.environ.get('GOOGLE_MAPS_API_KEY', '').strip()
     return server
