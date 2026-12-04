@@ -1,6 +1,6 @@
 """Fresh-environment agent evals. Private grades never enter agent context.
 
-``run_evals(split='dev', scripted=False)`` runs the actual OpenAI adapter when
+``run_evals(split='dev', scripted=False)`` runs the actual OpenRouter adapter when
 configured. ``scripted=True`` exercises software plumbing only. Reports contain
 observable state and traces, never invented model results.
 """
@@ -132,7 +132,7 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
     Args:
         split: ``dev`` for iteration or ``heldout`` for evaluation-only cases.
         scripted: Explicit offline software mode. Never LLM quality evidence.
-        model_name: OpenAI model ID; defaults to OPENAI_MODEL or gpt-4.1-mini.
+        model_name: OpenRouter model slug; defaults to OPENROUTER_MODEL or openai/gpt-4.1-mini.
         tool_budget: Maximum tool calls per reply episode, integer 1..100.
         output: Optional writable JSON destination. Parent directories are made.
     """
@@ -140,19 +140,20 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
         raise ValueError('tool_budget must be an integer from 1 through 100')
     from .agent import DIRECTIVE, PROMPT_VERSION
     cases = load_cases(split)
-    configured = bool(os.environ.get('OPENAI_API_KEY'))
+    configured = bool(os.environ.get('OPENROUTER_API_KEY', '').strip())
     report = {'mode':'scripted-software-check' if scripted else 'real-model-eval',
               'model_quality_evidence':False, 'split':split,
-              'model':model_name or os.environ.get('OPENAI_MODEL', 'gpt-4.1-mini'),
+              'provider':'openrouter', 'model':model_name or os.environ.get('OPENROUTER_MODEL', 'openai/gpt-4.1-mini'),
               'tool_budget':tool_budget, 'prompt_version':PROMPT_VERSION,
               'directive_sha256':hashlib.sha256(DIRECTIVE.encode()).hexdigest(),
               'started_at':time.time(), 'scenarios':[]}
     if not scripted and not configured:
         report['status'] = 'skipped'
-        report['reason'] = 'OPENAI_API_KEY is absent; no real model was called.'
+        report['reason'] = 'OPENROUTER_API_KEY is absent; no real model was called.'
         report['scenarios'] = [{'id':c['id'], 'status':'skipped', 'tool_calls':[], 'failures':[]} for c in cases]
     else:
-        from .agent import OpenAIModel, ScriptedModel
+        from .agent import ScriptedModel
+        from .openrouter import OpenRouterModel
         from .mail import SimulatedMailTransport
         from .provider import FakeReservationClient
         from .service import Service
@@ -197,7 +198,7 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
                                       client_updates=stage.get('updates', {}),
                                       authorize=stage.get('authorize', False),
                                       offer_id=offer['id'] if stage.get('authorize') else None)
-                        model = ScriptedModel() if scripted else OpenAIModel(model=report['model'])
+                        model = ScriptedModel() if scripted else OpenRouterModel(model=report['model'])
                         worker = Worker(service, model=model, tool_budget=tool_budget)
                         # Bounded software drain, without real sleeps. No reset or
                         # expectation data is exposed to the agent.

@@ -44,7 +44,9 @@
         [
           "authoriz",
           "select",
-          "confirm which"
+          "confirm which",
+          "please confirm",
+          "yes, book this reservation"
         ]
       ]
     }
