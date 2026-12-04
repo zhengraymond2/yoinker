@@ -114,14 +114,21 @@ class ExperienceTests(unittest.TestCase):
         self.assertNotIn('<script>body()</script>',body)
         self.assertIn('data-detail-kind="email"',body)
         self.assertIn('data-detail-kind="event"',body)
-        def received_snapshot():
-            result=snapshot()
-            result['daemon_logs'][0]['kind']='email_received'
-            return result
-        with patch.object(self.service,'snapshot',received_snapshot):
-            body=self.request('GET','/log')[1]
-        self.assertNotIn('Email contents',body)
-        self.assertNotIn('body()&lt;/script&gt;',body)
+        for kind in ('email_received','email_queued','email_processing_started','email_processing_completed',
+                     'email_delivery_failed','email_delivery_unknown'):
+            def lifecycle_snapshot():
+                result=snapshot()
+                result['daemon_logs'][0]['kind']=kind
+                result['daemon_logs'][0]['email']=dict(email,direction='inbound',status='Fetched from mailbox',
+                    **{'from':'sender@example.test'})
+                return result
+            with self.subTest(kind=kind), patch.object(self.service,'snapshot',lifecycle_snapshot):
+                body=self.request('GET','/log')[1]
+                self.assertIn('Email contents',body)
+                self.assertIn('body()&lt;/script&gt;',body)
+                self.assertNotIn('<script>body()</script>',body)
+                self.assertIn('sender@example.test',body)
+                self.assertIn('Incoming',body)
 
     def test_log_events_are_readable_recent_first_and_escaped(self):
         original = self.service.snapshot

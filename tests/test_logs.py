@@ -123,6 +123,75 @@ class LogTests(unittest.TestCase):
         Agent(Store(self.path),provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
         self.assertEqual(len([e for e in self.store.logs() if e['kind'].startswith('booking_')]), 2)
 
+    def test_email_processing_logs_link_contents_and_deduplicate_after_restart(self):
+        provider, conversation, event = self.booking_environment('success')
+        inbound = self.store.get('messages', event['payload']['message_id'])
+        queued = next(e for e in Service(self.store,provider).snapshot()['daemon_logs'] if e['kind']=='email_queued')
+        self.assertIn('waiting to be sent', queued['message'])
+        self.assertEqual(queued['email']['status'], 'Queued to send')
+        self.assertEqual(queued['email']['direction'], 'outbound')
+        self.assertIn('Lake', queued['email']['body'])
+        model = ScriptedModel(authorize=True)
+        first = Agent(self.store,provider,model).run(conversation['id'],event['id'])
+        Agent(Store(self.path),provider,model).run(conversation['id'],event['id'])
+        rows = [e for e in Service(self.store,provider).snapshot()['daemon_logs'] if e['kind'].startswith('email_processing_')]
+        self.assertEqual([e['kind'] for e in rows], ['email_processing_started','email_processing_completed'])
+        for row in rows:
+            self.assertEqual(row['details']['message_id'], inbound['id'])
+            self.assertEqual(row['details']['episode_id'], first['id'])
+            self.assertEqual(row['email']['body'], 'Please book')
+            self.assertEqual(row['email']['from'], 'ada@example.test')
+            self.assertEqual(row['email']['direction'], 'inbound')
+        self.assertEqual(rows[-1]['details']['state'], 'confirmed')
+
+    def test_waiting_and_model_failure_also_finish_processing_log_atomically(self):
+        for model, wanted in [(ScriptedModel(), 'waiting_for_user'), (None, 'model_unconfigured')]:
+            with self.subTest(state=wanted):
+                self.store.reset()
+                provider, conversation, event = self.booking_environment('success')
+                episode = Agent(self.store,provider,model).run(conversation['id'],event['id'])
+                rows = [e for e in self.store.logs() if e['kind']=='email_processing_completed']
+                self.assertEqual(len(rows),1)
+                self.assertEqual(rows[0]['details']['state'],wanted)
+                self.assertEqual(self.store.get('episodes',episode['id'])['state'],wanted)
+
+    def test_older_reply_event_does_not_process_newer_email_or_mislabel_contents(self):
+        provider, conversation, first = self.booking_environment('success')
+        service=Service(self.store,provider)
+        second=service.reply(conversation['id'],'Please wait for my next reply')
+        seen=[]
+        class Inspect(ScriptedModel):
+            def respond(self,context,history,tools):
+                seen.append(context['latest_email']['id'])
+                return super().respond(context,history,tools)
+        old=Agent(self.store,provider,Inspect()).run(conversation['id'],first['id'])
+        self.assertEqual(old['state'],'superseded')
+        self.assertEqual(seen,[])
+        self.assertEqual(self.store.get('conversations',conversation['id'])['state'],'queued')
+        Agent(self.store,provider,Inspect()).run(conversation['id'],second['id'])
+        self.assertEqual(set(seen),{second['payload']['message_id']})
+        rows=[e for e in service.snapshot()['daemon_logs'] if e['kind']=='email_processing_completed']
+        self.assertEqual([e['email']['body'] for e in rows],['Please book','Please wait for my next reply'])
+
+    def test_new_reply_between_tool_turns_supersedes_the_bound_email(self):
+        provider, conversation, first = self.booking_environment('success')
+        service=Service(self.store,provider); seen=[]
+        class ReplyAfterLookup(FakeReservationClient):
+            def lookup_availability(inner,*args):
+                result=super().lookup_availability(*args)
+                service.reply(conversation['id'],'Stop before booking')
+                return result
+        class Inspect(ScriptedModel):
+            def respond(self,context,history,tools):
+                seen.append(context['latest_email']['id'])
+                return super().respond(context,history,tools)
+        episode=Agent(self.store,ReplyAfterLookup(self.store),Inspect(authorize=True)).run(conversation['id'],first['id'])
+        self.assertEqual(episode['state'],'superseded')
+        self.assertEqual(seen,[first['payload']['message_id']])
+        self.assertEqual(self.store.list('attempts'),[])
+        row=next(e for e in service.snapshot()['daemon_logs'] if e['kind']=='email_processing_completed')
+        self.assertEqual(row['email']['body'],'Please book')
+
     def test_agent_failed_and_uncertain_booking_logs_do_not_claim_success(self):
         for scenario, state, kind in [('payment_failed','payment_failed','booking_failed'),
                                       ('technical_error','failed','booking_failed'),

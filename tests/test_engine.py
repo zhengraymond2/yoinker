@@ -250,6 +250,10 @@ class EngineTests(unittest.TestCase):
         self.assertIn('ended_at',episode)
         self.assertTrue(any(h.get('type')=='tool' and h.get('name')=='contact_user' for h in episode['history']))
         self.assertEqual(len([m for m in self.store.list('messages') if m['status']=='queued']),1)
+        finished=[row for row in self.store.logs() if row['kind']=='email_processing_completed']
+        self.assertEqual(len(finished),1)
+        self.assertEqual(finished[0]['details']['episode_id'],episode['id'])
+        self.assertEqual(finished[0]['details']['state'],'waiting_for_user')
 
     def test_booking_watermark_rechecked_at_transaction_boundary(self):
         service=self.service; cid=self.conversation['id']

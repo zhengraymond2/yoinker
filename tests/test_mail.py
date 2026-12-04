@@ -247,9 +247,43 @@ class MailTests(unittest.TestCase):
         saved['body']='An edited stored draft is not what was sent.'
         self.store.put('messages',saved)
         entry=next(log for log in self.service.snapshot()['daemon_logs'] if log['kind']=='email_sent')
-        self.assertEqual(entry['email'],{'to':'rwen6228@gmail.com','subject':transport.sent[0]['subject'],
-                         'body':transport.sent[0]['body']})
-        self.assertEqual(set(entry['email']),{'to','subject','body'})
+        self.assertEqual(entry['email']['to'],'rwen6228@gmail.com')
+        self.assertEqual(entry['email']['subject'],transport.sent[0]['subject'])
+        self.assertEqual(entry['email']['body'],transport.sent[0]['body'])
+        self.assertEqual(entry['email']['direction'],'outbound')
+        self.assertIn('Accepted by mail server',entry['email']['status'])
+
+    def test_received_and_historical_event_link_show_the_exact_matching_reply(self):
+        self.service.deliver(self.message['id'])
+        incoming=self.incoming(body='Please wait.\n> quoted text',subject='Re: Lake visit')
+        self.transport.incoming=[incoming]
+        self.assertEqual(self.service.receive_emails(),1)
+        entry=next(e for e in self.service.snapshot()['daemon_logs'] if e['kind']=='email_received')
+        self.assertIn('fetched from mailbox',entry['message'])
+        self.assertEqual(entry['email']['body'],incoming['body'])
+        self.assertEqual(entry['email']['subject'],'Re: Lake visit')
+        self.assertEqual(entry['email']['from'],'rwen6228@gmail.com')
+        # Older persisted logs have an event link but no direct message ID.
+        old=self.store.get('daemon_logs',entry['id']); old['details'].pop('message_id')
+        old['message']='Received email reply; agent event queued'
+        self.store.put('daemon_logs',old)
+        self.service.reply(self.conversation['id'],'Different later message')
+        old_view=next(e for e in self.service.snapshot()['daemon_logs'] if e['id']==entry['id'])
+        self.assertEqual(old_view['email']['body'],incoming['body'])
+        self.assertIn('fetched from mailbox',old_view['message'])
+        self.assertNotIn('body',old['details'])
+
+    def test_unlinked_received_log_does_not_invent_agent_queue_or_contents(self):
+        self.store.log('email_received','Received email reply with invalid content',{'reason_code':'invalid_content'})
+        row=next(e for e in self.service.snapshot()['daemon_logs'] if e['kind']=='email_received')
+        self.assertEqual(row['message'],'Incoming email fetched from mailbox')
+        self.assertNotIn('email',row)
+
+    def test_reply_subject_rejects_header_injection(self):
+        self.service.deliver(self.message['id'])
+        for subject in ('Subject\nBcc: another@example.test', 'x'*513, 5):
+            with self.subTest(subject=subject), self.assertRaises(ValueError):
+                self.service.reply(self.conversation['id'],'Wait',subject=subject)
 
     def test_log_omits_email_content_when_no_sent_snapshot_exists(self):
         message={'id':'no-snapshot','direction':'outbound','conversation_id':self.conversation['id'],
@@ -429,6 +463,7 @@ class NetworkBoundaryTests(unittest.TestCase):
         from email.message import EmailMessage
         incoming=EmailMessage(); incoming['From']='rwen6228@gmail.com'; incoming['To']='yoinker.reservations@gmail.com'
         incoming['Message-ID']='<reply@gmail.com>'; incoming['In-Reply-To']='<out@reservation-lab.local>'
+        incoming['Subject']='Re: Lake date <b>visit</b>'
         thread_refs=['<older@reservation-lab.local>']+[f'<prior-{index}@reservation-lab.local>' for index in range(101)]
         incoming['References']=' '.join(thread_refs)
         incoming.set_content('AUTHORIZE offer-id\nPlease book.')
@@ -456,6 +491,7 @@ class NetworkBoundaryTests(unittest.TestCase):
             self.assertEqual(related['body'].strip(),'AUTHORIZE offer-id\nPlease book.')
             self.assertEqual(related['source_id'],'42:2')
             self.assertEqual(related['sender'],'rwen6228@gmail.com')
+            self.assertEqual(related['subject'],'Re: Lake date <b>visit</b>')
             self.assertEqual(related['in_reply_to'],['<out@reservation-lab.local>'])
             self.assertEqual(related['references'],thread_refs)
             full=[c for c in imap.uid.call_args_list if c.args[0]=='fetch' and c.args[-1]=='(BODY.PEEK[]<0.262145>)']

@@ -15,6 +15,17 @@ from .mail import DeliveryFailed, DeliveryUnknown, MailUnavailable
 
 TABLES = ('watches', 'offers', 'clients', 'conversations', 'messages', 'attempts', 'traces', 'episodes')
 RECOVERABLE = {'budget_exhausted', 'model_error', 'model_unconfigured', 'stopped'}
+EMAIL_LOG_KINDS = {'email_queued','email_received','email_processing_started',
+                   'email_processing_completed','email_sent','email_delivery_failed','email_delivery_unknown'}
+PROCESSING_OUTCOMES = {
+    'confirmed':'reservation confirmed', 'outcome_unknown':'reservation outcome uncertain',
+    'waiting_for_user':'waiting for user reply', 'waiting_information':'waiting for information',
+    'model_unconfigured':'paused because no AI model is configured', 'model_error':'paused after an AI model error',
+    'budget_exhausted':'paused at the tool-call limit', 'watch_deleted':'stopped because the watch was deleted',
+    'superseded':'stopped because a newer reply arrived', 'closed_other_offer':'stopped because another reservation is confirmed or uncertain',
+    'unavailable':'opening unavailable', 'incompatible':'request incompatible with opening',
+    'payment_failed':'payment failed', 'failed':'processing failed', 'stopped':'stopped for review',
+}
 
 
 def new_id():
@@ -79,17 +90,26 @@ class Service:
             self.store.log('watch_deleted','Reservation watch deleted; pending email cancelled',{'watch_id':watch_id},conn,key='watch-deleted:'+watch_id)
             return watch
 
+    def _mailbox(self, conn=None):
+        settings = getattr(self.mail_transport, 'settings', None)
+        return getattr(settings, 'mail_from', '') or (self.store.get('app_meta','daemon_runtime',conn) or {}).get('mail_from','')
+
     def _queue_message(self, conn, conversation_id, body, key):
         # Stable key also protects message insertion on repeated worker delivery.
         for existing in self.store.list('messages', conn):
             if existing.get('dedupe_key') == key:
                 return existing
+        conversation=self.store.get('conversations',conversation_id,conn)
+        watch=self.store.get('watches',conversation['watch_id'],conn)
+        client=self.store.get('clients',conversation['client_id'],conn)
         message = {'id': new_id(), 'conversation_id': conversation_id, 'direction': 'outbound',
+                   'to':client['details'].get('email',''), 'sender':self._mailbox(conn),
+                   'subject':'Reservation at '+' '.join(watch['location'].split()),
                    'body': body, 'status': 'queued', 'created_at': self.store.clock(), 'dedupe_key': key,
                    'email_message_id': '<'+new_id()+'@reservation-lab.local>'}
         self.store.put('messages', message, conn)
         self.store.enqueue('deliver_message', {'message_id': message['id']}, 'deliver:'+key, conn)
-        self.store.log('email_queued','Email queued, awaiting transport',{'message_id':message['id'],'conversation_id':conversation_id},conn,key='email-queued:'+message['id'])
+        self.store.log('email_queued','Outgoing email queued; waiting to be sent',{'message_id':message['id'],'conversation_id':conversation_id},conn,key='email-queued:'+message['id'])
         return message
 
     def poll(self) -> int:
@@ -166,7 +186,7 @@ class Service:
             if not recipient: raise ValueError('Watch email is required for delivery')
             prior=[m for m in self.store.list('messages',conn) if m['conversation_id']==conversation['id']
                    and m['id']!=message_id and m.get('email_message_id') and m['status'] in {'sent','delivered'}]
-            message.update(status='sending',to=recipient,transport=self.mail_status['mode'],send_started_at=self.store.clock())
+            message.update(status='sending',to=recipient,sender=self._mailbox(conn),transport=self.mail_status['mode'],send_started_at=self.store.clock())
             if prior:
                 message['in_reply_to']=prior[-1]['email_message_id']
                 message['references']=[m['email_message_id'] for m in prior][-20:]
@@ -191,7 +211,7 @@ class Service:
             status=result.get('status') if isinstance(result,dict) else None
             if status=='smtp_accepted':
                 message.update(status='sent',sent_at=self.store.clock(),delivery_reason='smtp_accepted')
-                self.store.log('email_sent','Email accepted by SMTP server',{'message_id':message_id,'conversation_id':message['conversation_id']},conn,key='email-sent:'+message_id)
+                self.store.log('email_sent','Outgoing email accepted by mail server; inbox delivery not confirmed',{'message_id':message_id,'conversation_id':message['conversation_id']},conn,key='email-sent:'+message_id)
             elif status=='simulated' and self.mail_status['mode']=='simulated':
                 message.update(status='delivered',delivered_at=self.store.clock(),transport='simulated',delivery_reason='offline_simulation')
                 self.store.log('email_sent','Offline email delivery simulated; no real email sent',{'message_id':message_id,'simulated':True},conn,key='email-sent:'+message_id)
@@ -203,7 +223,7 @@ class Service:
     def reply(self, conversation_id: str, text: str, *, sender: str | None = None,
               email_message_id: str | None = None, source_id: str | None = None,
               transport: str = 'simulated', in_reply_to: list | None = None,
-              references: list | None = None, booking_eligible: bool = True, conn=None) -> dict:
+              references: list | None = None, subject: str = '', booking_eligible: bool = True, conn=None) -> dict:
         """Persist an uninterpreted email and queue one bounded agent episode.
 
         ``conversation_id`` identifies an existing conversation (1..128 chars).
@@ -211,6 +231,7 @@ class Service:
         quoted history and signatures remain intact for the model to interpret.
         ``sender`` is a validated email address and must match the watch recipient.
         Optional RFC message ID, source ID and header arrays retain provenance.
+        ``subject`` is decoded header text (0..512 characters, one line).
         ``booking_eligible`` records trustworthy direct thread correlation, not
         consent. Only the agent interprets consent and client-detail changes.
         The default simulated transport is internal software-test ingestion;
@@ -230,6 +251,9 @@ class Service:
             if not value or any(ord(c)<32 or ord(c)==127 for c in value):
                 raise ValueError(name+' must be nonempty single-line text')
             return value
+        subject=clean_text(subject,'subject',512)
+        if any(ord(c)<32 or ord(c)==127 for c in subject):
+            raise ValueError('subject must be single-line text')
         email_message_id=header(email_message_id,'email_message_id',512)
         source_id=header(source_id,'source_id',200)
         def header_list(values,name):
@@ -256,7 +280,7 @@ class Service:
                 raise ValueError('Sender does not match the conversation recipient')
             message = {'id': new_id(), 'conversation_id': conversation_id, 'direction': 'inbound',
                        'body': text, 'status': 'received', 'created_at': self.store.clock(),
-                       'read_only': read_only, 'sender':sender,'transport':transport,
+                       'read_only': read_only, 'sender':sender,'to':self._mailbox(conn),'subject':subject,'transport':transport,
                        'email_message_id':email_message_id,'source_id':source_id,
                        'in_reply_to':in_reply_to or [],'references':references or [],
                        'booking_eligible':booking_eligible and not read_only}
@@ -342,7 +366,7 @@ class Service:
                 try:
                     event=self.reply(conversation['id'],incoming['body'],sender=incoming['sender'],
                         email_message_id=message_id,source_id=source,transport='real',
-                        in_reply_to=parents,references=references,
+                        in_reply_to=parents,references=references,subject=incoming.get('subject',''),
                         booking_eligible=clear_parent and not conflicting_references,conn=conn)
                 except (ValueError,TypeError,KeyError):
                     # Invalid transport content must still supersede an older
@@ -356,8 +380,8 @@ class Service:
                     receipt['state']='accepted'
                 receipt.update(email_message_id=message_id,event_id=event['id'])
                 self.store.put('mail_receipts',receipt,conn)
-                self.store.log('email_received','Received email reply; agent event queued',
-                    {'conversation_id':conversation['id'],'event_id':event['id']},conn,key='received:'+receipt_id)
+                self.store.log('email_received','Incoming email fetched from mailbox; waiting for agent processing',
+                    {'conversation_id':conversation['id'],'event_id':event['id'],'message_id':event['payload']['message_id']},conn,key='received:'+receipt_id)
                 count+=1
         return count
 
@@ -384,13 +408,40 @@ class Service:
             daemon_fresh=runtime.get('last_seen') is not None and 0<=self.store.clock()-runtime['last_seen']<=600)
         logs=self.store.logs()
         messages={message['id']:message for message in result['messages']}
+        events={event['id']:event for event in self.store.events()}
         for entry in logs:
-            if entry['kind']!='email_sent': continue
-            message=messages.get(entry.get('details',{}).get('message_id'))
+            if entry['kind'] not in EMAIL_LOG_KINDS: continue
+            details=entry.get('details',{})
+            linked_event=events.get(details.get('event_id'),{})
+            if entry['kind']=='email_received':
+                entry['message']='Incoming email fetched from mailbox'
+                if linked_event.get('kind')=='agent_episode':
+                    entry['message']+='; waiting for agent processing'
+            elif entry['kind']=='email_queued':
+                entry['message']='Outgoing email queued; waiting to be sent'
+            message_id=details.get('message_id')
+            if not message_id and entry['kind']=='email_received':
+                message_id=linked_event.get('payload',{}).get('message_id')
+            message=messages.get(message_id)
             if not message: continue
-            if 'sent_body' not in message or 'sent_subject' not in message: continue
-            entry['email']={'to':message.get('to',''),'subject':message['sent_subject'],
-                            'body':message['sent_body']}
+            kind=entry['kind']
+            # The event's stage is historical, not the message's later status.
+            if kind=='email_sent':
+                if 'sent_body' not in message or 'sent_subject' not in message: continue
+                body,subject=message['sent_body'],message['sent_subject']
+                status='Delivery simulated' if details.get('simulated') else 'Accepted by mail server; inbox delivery not confirmed'
+                if message.get('delivery_reason')=='recipient_reply_received': status='Receipt confirmed by user reply'
+            else:
+                body,subject=message.get('body',''),message.get('subject','')
+                state=str(details.get('state') or 'stopped')
+                status={'email_queued':'Queued to send','email_received':'Fetched from mailbox',
+                    'email_processing_started':'Agent processing',
+                    'email_processing_completed':'Processed: '+PROCESSING_OUTCOMES.get(state,state.replace('_',' ')),
+                    'email_delivery_failed':'Send failed; queued for retry',
+                    'email_delivery_unknown':'Delivery uncertain'}.get(kind,'Unknown')
+            entry['email']={'from':message.get('sender',''),
+                'to':message.get('to',''), 'subject':subject, 'body':body,
+                'direction':message.get('direction',''), 'status':status}
         result.update(jobs=self.store.jobs(), events=self.store.events(), daemon_logs=logs, mail=mail,
                       inventory=self.provider.inventory() if callable(getattr(self.provider,'inventory',None)) else [],
                       provider_bookings=self.provider.bookings() if callable(getattr(self.provider,'bookings',None)) else [])

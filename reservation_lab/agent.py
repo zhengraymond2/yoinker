@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 
 from .domain import clean_text, validate_client
-from .service import Service, new_id
+from .service import Service, new_id, PROCESSING_OUTCOMES
 from .prompting import DIRECTIVE, PROMPT_VERSION
 
 
@@ -88,7 +88,7 @@ class Agent:
         public_watch = {key:watch[key] for key in ('location','start_date','end_date','group_size',
                         'vehicle_type','vehicle_length','preferences') if key in watch}
         messages=[{key:m[key] for key in ('id','direction','body','status','sender','created_at',
-                    'email_message_id','in_reply_to','references','booking_eligible','read_only') if key in m}
+                    'email_message_id','in_reply_to','references','booking_eligible','read_only','subject','to') if key in m}
                   for m in self.store.list('messages') if m['conversation_id']==conversation['id']]
         latest=next((m for m in messages if m['id']==conversation.get('latest_inbound_id')),None)
         return {'episode_id':episode['id'],'offer':offer,'watch':public_watch,'client':client['details'],
@@ -102,6 +102,14 @@ class Agent:
     def _save(self, episode):
         episode['updated_at'] = self.store.clock()
         self.store.put('episodes', episode)
+
+    def _log_processed(self, episode, conn):
+        if not episode.get('message_id'): return
+        outcome=PROCESSING_OUTCOMES.get(episode['state'],episode['state'].replace('_',' '))
+        self.store.log('email_processing_completed','Finished processing incoming email reply; '+outcome,
+            {'message_id':episode['message_id'],'conversation_id':episode['conversation_id'],
+             'episode_id':episode['id'],'event_id':episode['event_id'],'state':episode['state']},
+            conn=conn,key='email-processed:'+episode['id'])
 
     def _stop(self, episode, state, message=None, preserve_conversation=False):
         with self.store.transaction() as conn:
@@ -141,6 +149,7 @@ class Agent:
                 self.store.put('watches', watch, conn)
             episode.update(state=state, ended_at=self.store.clock())
             self.store.put('episodes', episode, conn)
+            self._log_processed(episode,conn)
             if message:
                 self.service._queue_message(conn, conversation['id'], message, 'episode-stop:'+episode['id'])
         return episode
@@ -185,12 +194,19 @@ class Agent:
             if episode is None:
                 episode = {'id':new_id(), 'conversation_id':conversation_id,'event_id':event_id,
                            'state':'running','tool_calls':0,'budget':self.tool_budget,'history':[],
+                           'message_id':event['payload'].get('message_id') or conversation.get('latest_inbound_id'),
                            'started_at':self.store.clock(),'usage':[],
                            'configuration':getattr(self.model,'configuration',{'kind':'unconfigured'}),
                            'prompt_version':PROMPT_VERSION}
                 self.store.put('episodes', episode, conn)
+            if episode.get('message_id'):
+                self.store.log('email_processing_started','Started processing incoming email reply',
+                    {'message_id':episode['message_id'],'conversation_id':conversation_id,
+                     'episode_id':episode['id'],'event_id':event_id},conn=conn,key='email-processing:'+episode['id'])
         if self.store.get('watches', conversation['watch_id'])['state'] == 'deleted':
             return self._stop(episode, 'watch_deleted')
+        if episode.get('message_id') and conversation.get('latest_inbound_id')!=episode['message_id']:
+            return self._stop(episode,'superseded',preserve_conversation=True)
         if recovered:
             completed = {e.get('call_id') for e in episode['history'] if e.get('type') == 'tool'}
             pending = [c for e in episode['history'] if e.get('type') == 'model'
@@ -203,6 +219,8 @@ class Agent:
             conversation = self.store.get('conversations', conversation_id)
             if self.store.get('watches', conversation['watch_id'])['state'] == 'deleted':
                 return self._stop(episode, 'watch_deleted')
+            if episode.get('message_id') and conversation.get('latest_inbound_id')!=episode['message_id']:
+                return self._stop(episode,'superseded',preserve_conversation=True)
             context = self._context(conversation, episode)
             started = time.monotonic()
             try:
@@ -339,6 +357,7 @@ class Agent:
                     'seconds':time.monotonic()-execution['started'],'sequence':episode['tool_calls']},conn)
                 # Email, terminal state, tool evidence and history commit together.
                 self.store.put('episodes',episode,conn)
+                self._log_processed(episode,conn)
             return result, state
         if name not in {'lookup_availability','make_booking'}:
             raise ValueError('Unknown tool name')

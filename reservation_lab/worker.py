@@ -26,7 +26,7 @@ class Worker:
 
     def _heartbeat(self):
         self.service.store.put('app_meta',{'id':'daemon_runtime','mail_mode':self.service.mail_status['mode'],
-            'mail_reason':self.service.mail_status['reason'],'model_kind':getattr(self.model,'configuration',{}).get('kind','unconfigured' if self.model is None else 'custom_model'),'last_seen':self.service.store.clock()})
+            'mail_reason':self.service.mail_status['reason'],'mail_from':getattr(getattr(self.service.mail_transport,'settings',None),'mail_from',''),'model_kind':getattr(self.model,'configuration',{}).get('kind','unconfigured' if self.model is None else 'custom_model'),'last_seen':self.service.store.clock()})
 
     def tick(self) -> bool:
         """Poll active watches then process one leased job; return whether work ran.

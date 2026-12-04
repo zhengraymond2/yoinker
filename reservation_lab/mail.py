@@ -249,7 +249,7 @@ class SMTPIMAPTransport:
             records=[]; known=set(known_message_ids or [])
             for uid in uids:
                 record={'source_id':f'{validity}:{uid.decode()}','uid_validity':validity,'uid':int(uid),'ignored':True}
-                status,data=mailbox.uid('fetch',uid,'(BODY.PEEK[HEADER.FIELDS (FROM TO MESSAGE-ID IN-REPLY-TO REFERENCES AUTO-SUBMITTED X-RESERVATION-LAB)]<0.8192> RFC822.SIZE)')
+                status,data=mailbox.uid('fetch',uid,'(BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES AUTO-SUBMITTED X-RESERVATION-LAB)]<0.8192> RFC822.SIZE)')
                 if status!='OK': break  # Never advance beyond an unsuccessful fetch.
                 raw=self._bytes(data)
                 if len(raw)>MAX_HEADER_BYTES: records.append(record); continue
@@ -274,7 +274,9 @@ class SMTPIMAPTransport:
                 # Keep trustworthy routing metadata even when a related body is
                 # too large, missing or undecodable. Service verifies the sender
                 # and records a non-actionable event to supersede older work.
-                record.update(ignored=False,message_id=message_id,references=refs,
+                try: subject=_header(str(headers.get('Subject','')),'Subject',512)
+                except (ValueError,UnicodeError): subject=''
+                record.update(ignored=False,subject=subject,message_id=message_id,references=refs,
                     in_reply_to=parents,sender=sender,body=None,invalid_content=True)
                 if int(size_match[1])>MAX_EMAIL_BYTES: records.append(record); continue
                 status,data=mailbox.uid('fetch',uid,'(BODY.PEEK[]<0.262145>)')

@@ -15,6 +15,8 @@ from importlib.resources import files
 import secrets
 from urllib.parse import parse_qs
 
+from .service import EMAIL_LOG_KINDS
+
 MAX_BODY = 65536
 DEFAULT_EMAIL = 'rwen6228@gmail.com'
 UNCONFIGURED_MAIL = {'mode':'unconfigured','configured':False,
@@ -134,9 +136,13 @@ def _diagnostic_summary(records):
 
 def _email_contents(entry):
     email = entry.get('email')
-    if entry.get('kind') != 'email_sent' or not isinstance(email,dict):
+    if entry.get('kind') not in EMAIL_LOG_KINDS or not isinstance(email,dict):
         return ''
-    return '<details data-detail-kind="email"><summary>Email contents</summary><p><strong>To:</strong> ' + _e(email.get('to') or 'Not recorded') + '</p><p><strong>Subject:</strong> ' + _e(email.get('subject') or 'Not recorded') + '</p><pre>' + _e(email.get('body','')) + '</pre></details>'
+    labels=[('Direction','Incoming' if email.get('direction')=='inbound' else 'Outgoing'),
+            ('Status',email.get('status')),('From',email.get('from')),('To',email.get('to')),('Subject',email.get('subject'))]
+    return '<details data-detail-kind="email"><summary>Email contents</summary>' + ''.join(
+        '<p><strong>'+label+':</strong> '+_e(value or 'Not recorded')+'</p>' for label,value in labels
+    ) + '<pre>'+_e(email.get('body',''))+'</pre></details>'
 
 
 def _log(state, csrf):
@@ -154,7 +160,7 @@ def _log(state, csrf):
             resume_forms.append(_form(csrf,'/resume','<input type="hidden" name="conversation_id" value="' + _e(conversation['id']) + '"><p>'
                 + _e(conversation['state'].replace('_',' ')) + ' · conversation <code>' + _e(conversation['id']) + '</code></p><button class="quiet">Resume episode</button>'))
     diagnostics = ''.join(_details(_diagnostic_summary(state[key]),label) for label,key in [('Booking attempts','attempts'),('Agent episodes','episodes'),('Tool traces','traces'),('Durable jobs','jobs'),('Event history','events'),('Provider booking truth','provider_bookings')])
-    return _mail_notice(state.get('mail',UNCONFIGURED_MAIL),operator=True) + '<section class="panel"><div class="section-heading"><h2>Daemon activity</h2><a class="button quiet" href="/log">Refresh log</a></div><p class="muted small"><span id="log-refresh-status" role="status">Waiting for first update</span> · Newest first · UTC · Queued email is pending. Sent email was accepted by SMTP; it is not a guarantee of inbox delivery.</p>' + activity + '</section><details class="operator-section"><summary>State, tool traces and recovery</summary><p class="muted small">Diagnostic summaries omit client details and model history. Sent email contents appear only in the matching email activity entry.</p><p><a href="/api/state">Inspect raw JSON state</a> · <a href="/api/log">Inspect JSON log</a></p>' + ''.join(resume_forms) + diagnostics + '</details>'
+    return _mail_notice(state.get('mail',UNCONFIGURED_MAIL),operator=True) + '<section class="panel"><div class="section-heading"><h2>Daemon activity</h2><a class="button quiet" href="/log">Refresh log</a></div><p class="muted small"><span id="log-refresh-status" role="status">Waiting for first update</span> · Newest first · UTC · Incoming email was fetched from the mailbox by this daemon. Processing starts when the reservation agent takes the reply. Queued outgoing email is saved locally and waiting to be sent. Sent email was accepted by SMTP; it is not a guarantee of inbox delivery.</p>' + activity + '</section><details class="operator-section"><summary>State, tool traces and recovery</summary><p class="muted small">Diagnostic summaries omit client details and model history. Email contents appear in their matching incoming, processing and outgoing activity entries.</p><p><a href="/api/state">Inspect raw JSON state</a> · <a href="/api/log">Inspect JSON log</a></p>' + ''.join(resume_forms) + diagnostics + '</details>'
 
 
 def _delete_button(csrf, action, key, value, label, disabled=False):

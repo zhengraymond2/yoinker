@@ -39,14 +39,14 @@
       details.append(summary, pre);
       row.append(details);
     }
-    if (entry.kind === 'email_sent' && entry.email) {
+    if (['email_queued', 'email_received', 'email_processing_started', 'email_processing_completed', 'email_sent', 'email_delivery_failed', 'email_delivery_unknown'].includes(entry.kind) && entry.email) {
       const details = document.createElement('details');
       details.dataset.detailKind = 'email';
       details.open = open.get('email') || false;
       const summary = document.createElement('summary');
       summary.textContent = 'Email contents';
       details.append(summary);
-      for (const [label, value] of [['To', entry.email.to], ['Subject', entry.email.subject]]) {
+      for (const [label, value] of [['Direction', entry.email.direction === 'inbound' ? 'Incoming' : 'Outgoing'], ['Status', entry.email.status], ['From', entry.email.from], ['To', entry.email.to], ['Subject', entry.email.subject]]) {
         const line = document.createElement('p');
         const heading = document.createElement('strong');
         heading.textContent = label + ': ';
