@@ -1,3 +1,4 @@
+from reservation_lab.mail import SimulatedMailTransport
 """HTTP boundary and evaluation-report tests; these do not measure LLM quality."""
 import http.client
 import json
@@ -16,7 +17,7 @@ from reservation_lab.evals import grade, run_evals, load_cases
 class ExperienceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.service = Service(Store(self.tmp.name + '/lab.sqlite'))
+        self.service = Service(Store(self.tmp.name + '/lab.sqlite'), mail_transport=SimulatedMailTransport())
         self.server = make_server(self.service, port=0)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -48,7 +49,7 @@ class ExperienceTests(unittest.TestCase):
         status, log = self.request('GET', '/log')
         self.assertEqual(status, 200)
         self.assertIn('Daemon activity', log)
-        self.assertIn('Email is not configured', log)
+        self.assertIn('Offline email transport', log)
         self.assertIn('action="/offers"', log)
         self.assertNotIn('action="/reply"', log)
 

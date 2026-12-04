@@ -1,3 +1,4 @@
+from reservation_lab.mail import SimulatedMailTransport
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,7 +22,7 @@ class EngineTests(unittest.TestCase):
         self.clock = FixedClock()
         self.store = Store(str(Path(self.tmp.name) / 'test.sqlite'), self.clock)
         self.provider = FakeReservationClient(self.store)
-        self.service = Service(self.store, self.provider)
+        self.service = Service(self.store, self.provider, mail_transport=SimulatedMailTransport())
         self.offer = self.provider.expose(dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03', max_group_size=6, vehicle_types=['car'], max_vehicle_length=20, required_fields=['name', 'payment_reference'], scenario='success', expires_at=self.clock()+1000))
         self.watch = self.service.create_watch(dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03', group_size=2, vehicle_type='car', vehicle_length=4, client={'name':'Ada', 'email':'ada@example.test', 'payment_reference':'test_ok'}))
         self.assertEqual(self.service.poll(), 1)
@@ -230,7 +231,7 @@ class EngineTests(unittest.TestCase):
             def search(self,watch): return backing.search(watch)
             def lookup_availability(self,offer_id,client): return backing.lookup_availability(offer_id,client)
             def make_booking(self,offer_id,client,idempotency_key): return backing.make_booking(offer_id,client,idempotency_key)
-        service=Service(self.store,ContractOnly())
+        service=Service(self.store,ContractOnly(),mail_transport=SimulatedMailTransport())
         self.assertEqual(service.snapshot()['inventory'],[])
         self.assertEqual(service.snapshot()['provider_bookings'],[])
         event=self.reply()

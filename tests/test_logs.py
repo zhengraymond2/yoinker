@@ -1,3 +1,4 @@
+from reservation_lab.mail import SimulatedMailTransport
 """Durable daemon activity tests. Scripted runs test software, not LLM quality."""
 import json
 from pathlib import Path
@@ -80,7 +81,7 @@ class LogTests(unittest.TestCase):
 
     def booking_environment(self, scenario):
         provider = FakeReservationClient(self.store)
-        service = Service(self.store, provider)
+        service = Service(self.store, provider, mail_transport=SimulatedMailTransport())
         dates = dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03')
         offer = provider.expose(dict(dates, max_group_size=4, vehicle_types=['car'],
             required_fields=['name','email','payment_reference'], scenario=scenario,

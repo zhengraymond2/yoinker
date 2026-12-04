@@ -153,6 +153,7 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
         report['scenarios'] = [{'id':c['id'], 'status':'skipped', 'tool_calls':[], 'failures':[]} for c in cases]
     else:
         from .agent import OpenAIModel, ScriptedModel
+        from .mail import SimulatedMailTransport
         from .provider import FakeReservationClient
         from .service import Service
         from .storage import Store
@@ -164,7 +165,7 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
                 clock = EvalClock()
                 store = Store(str(Path(directory) / 'lab.sqlite'), clock=clock)
                 provider = FakeReservationClient(store)
-                service = Service(store, provider)
+                service = Service(store, provider, mail_transport=SimulatedMailTransport())
                 try:
                     # Only public setup/replies cross into the runtime. In particular,
                     # expected grades and scenario names never enter model context.
