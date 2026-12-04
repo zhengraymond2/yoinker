@@ -78,6 +78,18 @@ class LogTests(unittest.TestCase):
         self.assertTrue(all(e['details']['offer_id']==offer['id'] for e in events))
         self.assertFalse(provider.inventory()[0]['active'])
 
+    def test_disappearing_opening_records_one_removal_with_reason(self):
+        provider = FakeReservationClient(self.store)
+        offer = provider.expose({'location':'Lake','start_date':'2035-07-01',
+            'end_date':'2035-07-03','scenario':'disappears'})
+        self.assertTrue(provider.lookup_availability(offer['id'], {})['available'])
+        self.assertFalse(provider.lookup_availability(offer['id'], {})['available'])
+        provider.remove(offer['id'])
+        removals = [entry for entry in self.store.logs() if entry['kind']=='opening_removed']
+        self.assertEqual(len(removals), 1)
+        self.assertEqual(removals[0]['details'], {'offer_id':offer['id'],'reason_code':'scenario_disappeared'})
+        self.assertFalse(provider.inventory()[0]['active'])
+
     def booking_environment(self, scenario):
         provider = FakeReservationClient(self.store)
         service = Service(self.store, provider)
