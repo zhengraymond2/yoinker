@@ -1,5 +1,6 @@
 """Software boundary tests for real OpenRouter requests; no model calls occur."""
 import importlib
+import hashlib
 import io
 import json
 import os
@@ -34,7 +35,7 @@ class OpenRouterTests(unittest.TestCase):
                 module.OpenRouterModel()
             self.assertEqual(module.configured_model(scripted=True).configuration['kind'],'scripted_offline')
 
-    def test_request_uses_router_model_config_and_four_local_tools(self):
+    def test_request_uses_router_model_config_and_canonical_local_tools(self):
         module=self.adapter()
         with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test-router-key','OPENROUTER_MODEL':'anthropic/claude-sonnet-4'},clear=True), patch.object(module,'build_opener') as factory:
             opener=factory.return_value
@@ -46,14 +47,16 @@ class OpenRouterTests(unittest.TestCase):
             self.assertEqual(request.full_url,'https://openrouter.ai/api/v1/chat/completions')
             self.assertEqual(request.get_header('Authorization'),'Bearer test-router-key')
             self.assertEqual(payload['model'],'anthropic/claude-sonnet-4')
-            self.assertEqual({t['function']['name'] for t in payload['tools']},{'validate_user_details','lookup_availability','contact_user','make_booking'})
-            self.assertEqual(len(payload['tools']),4)
+            self.assertEqual({t['function']['name'] for t in payload['tools']},{t['name'] for t in TOOL_SCHEMAS})
+            self.assertEqual(len(payload['tools']),len(TOOL_SCHEMAS))
             self.assertEqual(payload.get('tool_choice'),'required')
             self.assertNotIn('parallel_tool_calls',payload)
             self.assertEqual(opener.open.call_args.kwargs['timeout'],45)
             self.assertEqual(result['usage']['total_tokens'],16)
             self.assertEqual(model.configuration['provider'],'openrouter')
             self.assertEqual(model.configuration.get('tool_choice'),'required')
+            self.assertEqual(model.configuration['entry_prompt_sha256'],hashlib.sha256(module.DIRECTIVE.encode()).hexdigest())
+            self.assertNotIn('directive_sha256',model.configuration)
             self.assertNotIn('test-router-key',repr(model.configuration))
 
     def test_default_model_request_keeps_supported_routing_parameters(self):
@@ -68,7 +71,7 @@ class OpenRouterTests(unittest.TestCase):
             # parameter; requiring support would filter out every provider.
             self.assertNotIn('parallel_tool_calls',payload)
             self.assertEqual(payload['provider'],{'require_parameters':True})
-            self.assertEqual(len(payload['tools']),4)
+            self.assertEqual(len(payload['tools']),len(TOOL_SCHEMAS))
             self.assertEqual(payload.get('tool_choice'),'required')
             self.assertEqual(model.configuration['application_tool_execution'],'serial')
             self.assertNotIn('parallel_tool_calls',model.configuration)
@@ -89,13 +92,32 @@ class OpenRouterTests(unittest.TestCase):
             model.respond({'authorized':True},history,TOOL_SCHEMAS)
             requests=[json.loads(call.args[0].data) for call in opener.open.call_args_list]
             self.assertTrue(all(request.get('tool_choice')=='required' for request in requests))
-            self.assertTrue(all(len(request['tools'])==4 for request in requests))
+            self.assertTrue(all(len(request['tools'])==len(TOOL_SCHEMAS) for request in requests))
             messages=requests[-1]['messages']
             self.assertEqual(messages[2]['reasoning_details'],reasoning)
             self.assertEqual(messages[2]['tool_calls'],assistant['tool_calls'])
             self.assertEqual(messages[3]['role'],'tool')
             self.assertEqual(messages[3]['tool_call_id'],'call-1')
             self.assertEqual(json.loads(messages[3]['content']),{'available':True})
+
+    def test_opened_prompt_is_replayed_as_tool_result_without_changing_entry(self):
+        module=self.adapter()
+        assistant={'role':'assistant','content':None,'tool_calls':[
+            {'id':'open-stage','type':'function','function':{'name':'open_prompt','arguments':'{"name":"email"}'}}]}
+        opened={'name':'email','content':'Checked-in email workflow and relevant tools.',
+                'sha256':'fixture-hash','resources':['email.md','tools/contact_user.md']}
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
+            factory.return_value.open.side_effect=[self.response(assistant),self.response()]
+            model=module.OpenRouterModel()
+            first=model.respond({'event':{'trigger':'email_reply'}},[],TOOL_SCHEMAS)
+            history=[{'type':'model','output':first['output']},
+                     {'type':'tool','call_id':'open-stage','name':'open_prompt','result':opened}]
+            model.respond({'event':{'trigger':'email_reply'}},history,TOOL_SCHEMAS)
+            messages=json.loads(factory.return_value.open.call_args.args[0].data)['messages']
+        self.assertEqual(messages[0],{'role':'system','content':module.DIRECTIVE})
+        self.assertNotIn(opened['content'],messages[0]['content'])
+        self.assertEqual(messages[-1]['tool_call_id'],'open-stage')
+        self.assertEqual(json.loads(messages[-1]['content']),opened)
 
     def test_bad_tool_json_is_returned_for_application_validation(self):
         module=self.adapter()
@@ -139,8 +161,10 @@ class OpenRouterTests(unittest.TestCase):
     def test_nonfinite_call_consumes_budget_without_repeating_model_request(self):
         from reservation_lab.agent import Agent
         from reservation_lab.mail import SimulatedMailTransport
+        from reservation_lab.scripted import ScriptedModel
         from reservation_lab.service import Service
         from reservation_lab.storage import Store
+        from reservation_lab.worker import Worker
         module=self.adapter()
         with tempfile.TemporaryDirectory() as directory:
             store=Store(directory+'/episode.sqlite')
@@ -149,8 +173,12 @@ class OpenRouterTests(unittest.TestCase):
             service.create_watch(dict(dates,group_size=2,client={'name':'Ada','email':'ada@example.test','payment_reference':'test_ok'}))
             offer=service.provider.expose(dates)
             service.poll()
+            bootstrap=Worker(service,model=ScriptedModel())
+            for _ in range(20):
+                if not bootstrap.tick(): break
             conversation=store.list('conversations')[0]
-            service.deliver(store.list('messages')[0]['id'])
+            trace_offset=len(store.list('traces'))
+            message_count=len(store.list('messages'))
             event=service.reply(conversation['id'],'Please book.')
             message={'role':'assistant','content':None,'tool_calls':[{'id':'bad','type':'function',
                 'function':{'name':'lookup_availability','arguments':'{"client":{"group_size":1e999}}'}}]}
@@ -160,8 +188,9 @@ class OpenRouterTests(unittest.TestCase):
                 episode=agent.run(conversation['id'],event['id'])
                 self.assertEqual(episode['state'],'budget_exhausted')
                 self.assertEqual(episode['tool_calls'],1)
-                self.assertEqual(store.list('traces')[0]['result']['reason_code'],'invalid_arguments')
+                self.assertEqual(store.list('traces')[trace_offset]['result']['reason_code'],'invalid_arguments')
                 self.assertEqual(store.list('attempts'),[])
+                self.assertEqual(len(store.list('messages')),message_count+1)
                 self.assertEqual(agent.run(conversation['id'],event['id'])['state'],'budget_exhausted')
                 self.assertEqual(factory.return_value.open.call_count,1)
 

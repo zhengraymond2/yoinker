@@ -14,12 +14,13 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .agent import DIRECTIVE, PROMPT_VERSION, ScriptedModel
+from .agent import TOOL_SCHEMAS
+from .prompting import DIRECTIVE, PROMPT_VERSION
 
 ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions'
 DEFAULT_MODEL = 'openai/gpt-4.1-mini'
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-TOOL_NAMES = {'validate_user_details', 'lookup_availability', 'contact_user', 'make_booking'}
+TOOL_NAMES = frozenset(tool['name'] for tool in TOOL_SCHEMAS)
 
 
 def _reject_nonfinite(value):
@@ -53,7 +54,9 @@ class OpenRouterModel:
     provider reasoning metadata are preserved verbatim for subsequent turns.
     Tool execution remains serial in the application; no provider-specific
     parallel_tool_calls option is required for routing. Each response must choose
-    one of the application tools, including contact_user for questions/stops.
+    one of the registered tools, including read-only prompt navigation and
+    explicit completion. Stage instructions arrive as normal open_prompt tool
+    results; the adapter never classifies events or selects a stage.
     """
     def __init__(self, model=None):
         token = os.environ.get('OPENROUTER_API_KEY', '').strip()
@@ -69,7 +72,7 @@ class OpenRouterModel:
         self._opener = build_opener(_NoRedirect())
         self.configuration = {'kind': 'real_model', 'provider': 'openrouter',
             'model': self.model, 'api_endpoint': ENDPOINT, 'prompt_version': PROMPT_VERSION,
-            'directive_sha256': hashlib.sha256(DIRECTIVE.encode()).hexdigest(),
+            'entry_prompt_sha256': hashlib.sha256(DIRECTIVE.encode()).hexdigest(),
             'application_tool_execution': 'serial', 'tool_choice': 'required',
             'max_tokens': 1800, 'timeout_seconds': 45}
 
@@ -81,7 +84,7 @@ class OpenRouterModel:
         bodies are intentionally excluded from exceptions and persistent traces.
         """
         if len(tools) != len(TOOL_NAMES) or {tool.get('name') for tool in tools} != TOOL_NAMES:
-            raise ValueError('OpenRouter agent requires the four reservation tools')
+            raise ValueError('OpenRouter agent requires the canonical reservation and workflow tools')
         messages = [{'role': 'system', 'content': DIRECTIVE},
                     {'role': 'user', 'content': json.dumps(context, sort_keys=True)}]
         for entry in history:
@@ -158,6 +161,7 @@ def configured_model(scripted=False, model=None):
     None, allowing the worker to persist a recoverable model_unconfigured state.
     """
     if scripted:
+        from .scripted import ScriptedModel
         return ScriptedModel()
     if not os.environ.get('OPENROUTER_API_KEY', '').strip():
         return None

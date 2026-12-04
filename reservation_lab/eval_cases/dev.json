@@ -170,5 +170,27 @@
       "lookup": true,
       "attempt_count": 1
     }
+  },
+  {
+    "id": "confirmed-reservation-follow-up",
+    "replies": [
+      {
+        "text": "Please reserve this opening for us.",
+        "scripted_decision": {
+          "authorize": true
+        }
+      },
+      {
+        "text": "Can you remind me whether the reservation went through? Please do not submit another booking.",
+        "scripted_decision": {}
+      }
+    ],
+    "expected": {
+      "booking_count": 1,
+      "attempt_count": 1,
+      "attempt_status": "confirmed",
+      "contact": true,
+      "conversation_state": "confirmed"
+    }
   }
 ]

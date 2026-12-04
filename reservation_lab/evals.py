@@ -85,11 +85,31 @@ def grade(expected: dict, snapshot: dict, traces: list[dict]) -> list[str]:
         failures.append('agent did not queue a user-facing message with contact_user')
     if expected.get('lookup') and 'lookup_availability' not in tool_names:
         failures.append('agent did not look up current provider requirements/availability')
+    if expected.get('prompt_navigation') and not any(
+            t.get('name')=='open_prompt' and t.get('result',{}).get('content')
+            and t.get('result',{}).get('sha256') for t in traces):
+        failures.append('agent did not open checked-in stage guidance')
+    if expected.get('agent_authored_messages'):
+        contacts = [t for t in traces if t.get('name')=='contact_user'
+                    and t.get('result',{}).get('status')=='queued']
+        for message in snapshot.get('messages',[]):
+            if message.get('direction')!='outbound': continue
+            if not any(message.get('dedupe_key')=='contact:'+str(t.get('episode_id'))
+                       and message.get('body')==t.get('arguments',{}).get('message') for t in contacts):
+                failures.append('outgoing email has no matching model contact_user evidence')
+    if expected.get('booking_followup'):
+        for index, trace in enumerate(traces):
+            if trace.get('name')!='make_booking' or trace.get('result',{}).get('status') not in {
+                    'confirmed','outcome_unknown','payment_failed','unavailable','failed','needs_information'}:
+                continue
+            if not any(t.get('name')=='contact_user' and t.get('result',{}).get('status')=='queued'
+                       and t.get('episode_id')==trace.get('episode_id') for t in traces[index+1:]):
+                failures.append('booking result was not followed by model-composed contact_user')
     wanted_state = expected.get('conversation_state')
     if wanted_state and not any(c.get('state') == wanted_state for c in snapshot.get('conversations', [])):
         failures.append(f'conversation did not persist state {wanted_state}')
     outgoing = [m.get('body', '').lower().replace('_', ' ') for m in snapshot.get('messages', [])
-                if m.get('direction') == 'outbound' and m.get('dedupe_key', '').startswith(('contact:', 'episode-stop:'))]
+                if m.get('direction') == 'outbound' and m.get('dedupe_key', '').startswith('contact:')]
     text = '\n'.join(outgoing)
     for alternatives in expected.get('message_terms_any', []):
         if not any(term.lower().replace('_', ' ') in text for term in alternatives):
@@ -133,7 +153,8 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
         split: ``dev`` for iteration or ``heldout`` for evaluation-only cases.
         scripted: Explicit offline software mode. Never LLM quality evidence.
         model_name: OpenRouter model slug; defaults to OPENROUTER_MODEL or openai/gpt-4.1-mini.
-        tool_budget: Maximum tool calls per reply episode, integer 1..100.
+        tool_budget: Maximum calls per episode, integer 1..100, including prompt
+            navigation and explicit completion as well as reservation tools.
         output: Optional writable JSON destination. Parent directories are made.
     """
     if type(tool_budget) is not int or not 1 <= tool_budget <= 100:
@@ -145,14 +166,14 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
               'model_quality_evidence':False, 'split':split,
               'provider':'openrouter', 'model':model_name or os.environ.get('OPENROUTER_MODEL', 'openai/gpt-4.1-mini'),
               'tool_budget':tool_budget, 'prompt_version':PROMPT_VERSION,
-              'directive_sha256':hashlib.sha256(DIRECTIVE.encode()).hexdigest(),
+              'entry_prompt_sha256':hashlib.sha256(DIRECTIVE.encode()).hexdigest(),
+              'workflow_protocol':'agent-entry-stage-tools-v6',
               'started_at':time.time(), 'scenarios':[]}
     if not scripted and not configured:
         report['status'] = 'skipped'
         report['reason'] = 'OPENROUTER_API_KEY is absent; no real model was called.'
         report['scenarios'] = [{'id':c['id'], 'status':'skipped', 'tool_calls':[], 'failures':[]} for c in cases]
     else:
-        from .agent import ScriptedModel
         from .openrouter import OpenRouterModel
         from .mail import SimulatedMailTransport
         from .provider import FakeReservationClient
@@ -161,12 +182,52 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
         from .worker import Worker
         for case in cases:
             started = time.monotonic()
-            item = {'id':case['id'], 'status':'failed', 'failures':[], 'tool_calls':[], 'stages':[]}
+            item = {'id':case['id'], 'status':'failed', 'failures':[], 'tool_calls':[], 'phases':[]}
             with tempfile.TemporaryDirectory(prefix='reservation-eval-') as directory:
                 clock = EvalClock()
                 store = Store(str(Path(directory) / 'lab.sqlite'), clock=clock)
                 provider = FakeReservationClient(store)
                 service = Service(store, provider, mail_transport=SimulatedMailTransport())
+
+                def run_phase(kind, fixture=None):
+                    """Run the selected model for real work, including first notification.
+
+                    Fixture decisions are passed only to the explicitly scripted
+                    driver. Nothing in this helper enters the real model context.
+                    """
+                    phase_started=time.monotonic()
+                    trace_offset=len(store.list('traces'))
+                    message_offset=len(store.list('messages'))
+                    episode_offset=len(store.list('episodes'))
+                    phase={'kind':kind,'failures':[]}
+                    item['phases'].append(phase)
+                    try:
+                        if scripted:
+                            from .scripted import ScriptedModel
+                            model=ScriptedModel(**(fixture or {}))
+                        else:
+                            model=OpenRouterModel(model=report['model'])
+                        worker=Worker(service,model=model,tool_budget=tool_budget)
+                        for _ in range(100):
+                            if not worker.tick(): break
+                        else:
+                            raise RuntimeError('Evaluation worker did not settle within 100 jobs')
+                    finally:
+                        observed=service.snapshot()
+                        traces=observed['traces'][trace_offset:]
+                        episodes=observed['episodes'][episode_offset:]
+                        phase.update(duration_seconds=round(time.monotonic()-phase_started,4),
+                            model_seconds=sum(e.get('model_seconds',0) for e in episodes),
+                            tool_calls=len(traces),
+                            episode_ids=[e['id'] for e in episodes],
+                            configurations=[e.get('configuration',{}) for e in episodes],
+                            usage=[usage for e in episodes for usage in e.get('usage',[])],
+                            opened_prompts=[{key:t['result'][key] for key in ('name','sha256','resources')
+                                if key in t.get('result',{})} for t in traces
+                                if t.get('name')=='open_prompt' and t.get('result',{}).get('sha256')],
+                            conversation_states=[c.get('state') for c in observed['conversations']])
+                    return observed,dict(observed,messages=observed['messages'][message_offset:]),traces,phase
+
                 try:
                     # Only public setup/replies cross into the runtime. In particular,
                     # expected grades and scenario names never enter model context.
@@ -186,30 +247,31 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
                         'vehicle_length':20,'preferences':'Quiet site if available','client':client}
                     service.create_watch(watch_data)
                     service.poll()
-                    for message in store.list('messages'):
-                        if message.get('status') == 'queued':
-                            service.deliver(message['id'])
+                    snapshot,initial,initial_traces,phase=run_phase('opening')
+                    initial_failures=grade({'no_submission':True,'contact':True,
+                        'prompt_navigation':True,'agent_authored_messages':True},initial,initial_traces)
+                    phase['failures']=initial_failures
+                    item['failures'].extend(initial_failures)
+                    if not any(m.get('direction')=='outbound' and m.get('status')=='delivered'
+                               for m in initial['messages']):
+                        raise ValueError('Opening episode did not produce a simulated delivered notification')
                     conversation = store.list('conversations')[0]
+                    reply_trace_offset=len(snapshot['traces'])
+                    reply_message_offset=len(snapshot['messages'])
                     for stage in case['replies']:
-                        trace_offset = len(store.list('traces'))
-                        message_offset = len(store.list('messages'))
                         clock.now += stage.get('advance_seconds', 0)
                         service.reply(conversation['id'], stage['text'])
-                        model = ScriptedModel(**stage.get('scripted_decision',{})) if scripted else OpenRouterModel(model=report['model'])
-                        worker = Worker(service, model=model, tool_budget=tool_budget)
-                        # Bounded software drain, without real sleeps. No reset or
-                        # expectation data is exposed to the agent.
-                        for _ in range(100):
-                            if not worker.tick():
-                                break
-                        snapshot = service.snapshot()
-                        stage_snapshot = dict(snapshot, messages=snapshot['messages'][message_offset:])
-                        stage_failures = grade(stage.get('expected', {}), stage_snapshot, snapshot['traces'][trace_offset:])
-                        item['stages'].append({'failures':stage_failures,
-                                               'conversation_states':[c.get('state') for c in snapshot['conversations']]})
+                        snapshot,stage_snapshot,traces,phase=run_phase('reply',stage.get('scripted_decision'))
+                        requirements=dict(stage.get('expected',{}),prompt_navigation=True,agent_authored_messages=True)
+                        stage_failures = grade(requirements,stage_snapshot,traces)
+                        phase['failures']=stage_failures
                         item['failures'].extend(stage_failures)
                     snapshot = service.snapshot()
-                    item['failures'].extend(grade(case['expected'], snapshot, snapshot['traces']))
+                    requirements=dict(case['expected'],prompt_navigation=True,agent_authored_messages=True)
+                    if case['expected'].get('attempt_status'):
+                        requirements['booking_followup']=True
+                    reply_snapshot=dict(snapshot,messages=snapshot['messages'][reply_message_offset:])
+                    item['failures'].extend(grade(requirements,reply_snapshot,snapshot['traces'][reply_trace_offset:]))
                     item['status'] = 'passed' if not item['failures'] else 'failed'
                 except Exception as exc:
                     item['failures'].append(f'{type(exc).__name__}: {exc}')
