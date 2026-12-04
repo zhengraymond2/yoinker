@@ -211,8 +211,9 @@ def make_server(service, host='127.0.0.1', port=8000):
                 service.resume(data['conversation_id'])
             elif path == '/reset':
                 self.only(data,{'confirm'})
-                if data.get('confirm') not in (True,'true'):
-                    raise ValueError('confirm=true is required to reset')
+                confirmed = data.get('confirm') is True if is_json else data.get('confirm') == 'true'
+                if not confirmed:
+                    raise ValueError('confirm=true is required to reset (a boolean for JSON)')
                 service.reset()
             else:
                 raise ValueError('Unknown action')

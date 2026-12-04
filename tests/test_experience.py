@@ -58,6 +58,23 @@ class ExperienceTests(unittest.TestCase):
         headers.pop('Origin')
         self.assertEqual(self.request('POST', '/reset', 'x'*65537, headers)[0],413)
 
+    def test_reset_requires_json_boolean_true_and_preserves_invalid_requests(self):
+        watch = {'location':'Pine Lake','start_date':'2030-06-01','end_date':'2030-06-02',
+                 'group_size':2,'vehicle_type':'tent','vehicle_length':0,'client':{}}
+        self.service.create_watch(watch)
+        headers = {'Content-Type':'application/json','X-CSRF-Token':self.server.csrf_token}
+        for invalid in (1, 1.0, 'true', False, None):
+            with self.subTest(confirm=invalid):
+                status, _ = self.request('POST','/reset',json.dumps({'confirm':invalid}),headers)
+                self.assertEqual(status,400)
+                self.assertEqual(len(self.service.snapshot()['watches']),1)
+        self.assertEqual(self.request('POST','/reset','{"confirm":true}',headers)[0],303)
+        self.assertEqual(self.service.snapshot()['watches'],[])
+        self.service.create_watch(watch)
+        form = 'csrf=' + self.server.csrf_token + '&confirm=true'
+        self.assertEqual(self.request('POST','/reset',form,{'Content-Type':'application/x-www-form-urlencoded'})[0],303)
+        self.assertEqual(self.service.snapshot()['watches'],[])
+
     def test_html_escapes_user_content(self):
         self.service.create_watch({'location':'<script>alert(1)</script>', 'start_date':'2030-06-01',
             'end_date':'2030-06-02','group_size':2,'vehicle_type':'tent','vehicle_length':0,
