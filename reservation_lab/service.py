@@ -4,14 +4,13 @@ No model participates in watch polling, email delivery or reply persistence.
 """
 from __future__ import annotations
 
-from datetime import date
 import hashlib
 import uuid
 
 from .domain import clean_text, validate_client, validate_watch
 from .provider import FakeReservationClient
 from .mail import DeliveryFailed, DeliveryUnknown, MailUnavailable
-from .validators import validate_user_details, user_details_message
+from .validators import validate_user_details
 
 
 TABLES = ('watches', 'offers', 'clients', 'conversations', 'messages', 'attempts', 'traces', 'episodes')
@@ -33,14 +32,6 @@ def new_id():
     return uuid.uuid4().hex
 
 
-def reservation_summary(watch):
-    """Customer notification containing only the location and readable dates."""
-    def readable(value):
-        day=date.fromisoformat(value)
-        return f"{day.strftime('%B')} {day.day}, {day.year}"
-    location=' '.join(watch['location'].split())
-    return location+'\n'+readable(watch['start_date'])+' – '+readable(watch['end_date'])
-
 
 class Service:
     """Mutate application state using a Store and a ReservationClient provider."""
@@ -57,8 +48,8 @@ class Service:
         group_size (1..20), vehicle_type, vehicle_length (0..60), optional
         preferences and client details. Unknown and malformed values are rejected.
         ``user_id`` optionally identifies a saved account. Account-owned watches
-        also check registered name/email/payment and queue a profile reminder
-        when incomplete; the watch remains active. Unowned local fixtures skip
+        also record registered name/email/payment readiness and queue an agent
+        event; the model decides whether any profile email is needed. Unowned local fixtures skip
         registration checks. The returned ``user_validation`` is a creation-time
         result, not permission to skip validation on later replies or bookings.
         """
@@ -77,33 +68,19 @@ class Service:
                 watch['user_id'] = watch['user_validation']['user_id']
             self.store.put('clients', client, conn)
             self.store.put('watches', watch, conn)
-            if user_id is not None and not watch['user_validation']['valid']:
-                self._queue_user_details_reminder(conn, watch, watch['user_validation'])
+            if user_id is not None:
+                conversation = {'id':new_id(),'watch_id':watch['id'],'offer_id':None,
+                    'client_id':client['id'],'recipient_source':'account','state':'queued',
+                    'created_at':self.store.clock()}
+                self.store.put('conversations',conversation,conn)
+                self.store.event('agent_episode',{'conversation_id':conversation['id'],
+                    'watch_id':watch['id'],'trigger':'watch_created'},'watch-agent:'+watch['id'],conn)
             self.store.log('watch_created', 'Reservation watch created', {'watch_id':watch['id'],'location':watch['location']}, conn, key='watch:'+watch['id'])
         return watch
 
     def validate_user_details(self, user_id, conn=None):
         """Check registered name, email and saved payment method by account ID."""
         return validate_user_details(self.store, user_id, conn)
-
-    def _queue_user_details_reminder(self, conn, watch, validation):
-        # This notice precedes any opening, so it has no reservation conversation.
-        # Only an actual saved account email may be the recipient.
-        if 'email' in validation['missing_fields']:
-            return
-        user = self.store.get('accounts', watch['user_id'], conn)
-        message = {'id':new_id(), 'conversation_id':None, 'watch_id':watch['id'],
-                   'kind':'user_details_reminder', 'direction':'outbound',
-                   'to':user['email'], 'sender':self._mailbox(conn),
-                   'subject':'Complete your reservation profile',
-                   'body':'Your watch is saved. '+user_details_message(validation),
-                   'status':'queued', 'created_at':self.store.clock(),
-                   'dedupe_key':'user-details:'+watch['id'],
-                   'email_message_id':'<'+new_id()+'@reservation-lab.local>'}
-        self.store.put('messages', message, conn)
-        self.store.enqueue('deliver_message', {'message_id':message['id']}, message['dedupe_key'], conn)
-        self.store.log('email_queued','Profile details reminder queued',
-                       {'message_id':message['id'],'watch_id':watch['id']},conn,key='email-queued:'+message['id'])
 
     def delete_watch(self, watch_id: str) -> dict:
         """Stop a watch and cancel unsent email, preserving booking/history records.
@@ -132,8 +109,16 @@ class Service:
         settings = getattr(self.mail_transport, 'settings', None)
         return getattr(settings, 'mail_from', '') or (self.store.get('app_meta','daemon_runtime',conn) or {}).get('mail_from','')
 
+    def _recipient(self, conversation, conn=None):
+        """Resolve the conversation's authorized recipient from persisted ownership."""
+        watch=self.store.get('watches',conversation['watch_id'],conn)
+        if conversation.get('recipient_source')=='account':
+            account=self.store.get('accounts',watch['user_id'],conn) or {}
+            return account.get('email','')
+        return self.store.get('clients',conversation['client_id'],conn)['details'].get('email','')
+
     def _conversation_subject(self, conn, conversation):
-        """Keep one subject per opening, retaining subjects of existing chains."""
+        """Keep a stable correlation subject for each reservation conversation."""
         if conversation.get('email_subject'):
             return conversation['email_subject']
         sent = [m for m in self.store.list('messages', conn)
@@ -146,7 +131,7 @@ class Service:
             number = next(i for i, c in enumerate(conversations, 1) if c['id'] == conversation['id'])
             watch = self.store.get('watches', conversation['watch_id'], conn)
             location = ' '.join(watch['location'].split())[:140]
-            subject = f'Reservation at {location} — opening {number}'
+            subject = f'Reservation at {location} — request {number}'
         conversation['email_subject'] = subject
         self.store.put('conversations', conversation, conn)
         return subject
@@ -157,23 +142,24 @@ class Service:
             if existing.get('dedupe_key') == key:
                 return existing
         conversation=self.store.get('conversations',conversation_id,conn)
-        watch=self.store.get('watches',conversation['watch_id'],conn)
-        client=self.store.get('clients',conversation['client_id'],conn)
         message = {'id': new_id(), 'conversation_id': conversation_id, 'direction': 'outbound',
-                   'to':client['details'].get('email',''), 'sender':self._mailbox(conn),
+                   'to':self._recipient(conversation,conn), 'sender':self._mailbox(conn),
                    'subject':self._conversation_subject(conn, conversation),
                    'body': body, 'status': 'queued', 'created_at': self.store.clock(), 'dedupe_key': key,
                    'email_message_id': '<'+new_id()+'@reservation-lab.local>'}
+        if not message['to']:
+            raise ValueError('Conversation has no saved recipient email')
+        validate_client({'email':message['to']})
         self.store.put('messages', message, conn)
         self.store.enqueue('deliver_message', {'message_id': message['id']}, 'deliver:'+key, conn)
         self.store.log('email_queued','Outgoing email queued; waiting to be sent',{'message_id':message['id'],'conversation_id':conversation_id},conn,key='email-queued:'+message['id'])
         return message
 
     def poll(self) -> int:
-        """Find matching openings using ordinary code; queue one notice per watch/offer.
+        """Find matching openings using ordinary code; queue one agent event per watch/offer.
 
-        Returns the number of new conversations. This never starts an agent or
-        implies email delivery. Provider searches run outside SQLite transactions.
+        Returns the number of new conversations. The model composes any notice;
+        queued agent work does not imply an email was generated or delivered. Provider searches run outside SQLite transactions.
         """
         count = 0
         for watch in self.store.list('watches'):
@@ -192,13 +178,13 @@ class Service:
                     safe_offer = {k:v for k,v in offer.items() if k not in {'scenario', 'lookups', 'lookup_count'}}
                     self.store.put('offers', safe_offer, conn)
                     conversation = {'id': new_id(), 'watch_id': watch['id'], 'offer_id': offer['id'],
-                                    'client_id': watch['client_id'], 'state': 'notified',
+                                    'client_id': watch['client_id'], 'state': 'queued',
                                     'created_at': self.store.clock()}
                     self.store.put('conversations', conversation, conn)
-                    self._queue_message(conn, conversation['id'],
-                        reservation_summary(watch),
-                        'opening:'+watch['id']+':'+offer['id'])
-                    self.store.log('opening_detected','Opening detected by poller; notification queued',{'watch_id':watch['id'],'offer_id':offer['id'],'conversation_id':conversation['id']},conn,key='detected:'+watch['id']+':'+offer['id'])
+                    self.store.event('agent_episode', {'conversation_id':conversation['id'],
+                        'watch_id':watch['id'],'offer_id':offer['id'],'trigger':'opening_detected'},
+                        'opening-agent:'+watch['id']+':'+offer['id'],conn)
+                    self.store.log('opening_detected','Opening detected by poller; agent work queued',{'watch_id':watch['id'],'offer_id':offer['id'],'conversation_id':conversation['id']},conn,key='detected:'+watch['id']+':'+offer['id'])
                     count += 1
         return count
 
@@ -232,27 +218,19 @@ class Service:
                 self.store.log('email_delivery_unknown','Interrupted email send; review before retrying',{'message_id':message_id},conn,key='email-unknown:'+message_id)
                 return
             if message['status'] != 'queued': return
-            if message.get('kind') == 'user_details_reminder':
-                reminder_watch = self.store.get('watches',message['watch_id'],conn)
-                readiness = self.validate_user_details(reminder_watch['user_id'],conn)
-                if readiness['valid'] or readiness['reason_code']=='user_not_found' or 'email' in readiness['missing_fields']:
-                    message.update(status='cancelled',cancelled_at=self.store.clock())
-                    self.store.put('messages',message,conn)
-                    return
-                message['body'] = 'Your watch is saved. '+user_details_message(readiness)
-            conversation=self.store.get('conversations',message['conversation_id'],conn) if message.get('conversation_id') else None
-            watch=self.store.get('watches',conversation['watch_id'] if conversation else message['watch_id'],conn)
+            conversation=self.store.get('conversations',message['conversation_id'],conn)
+            if not conversation: raise ValueError('Outbound email has no conversation')
+            watch=self.store.get('watches',conversation['watch_id'],conn)
             if watch['state']=='deleted':
                 message.update(status='cancelled',cancelled_at=self.store.clock())
                 self.store.put('messages',message,conn)
                 return
             client=self.store.get('clients',watch['client_id'],conn)
-            user=self.store.get('accounts',watch['user_id'],conn) if not conversation and watch.get('user_id') else None
-            recipient=user.get('email','') if user else client['details'].get('email','')
+            recipient=self._recipient(conversation,conn)
             if not recipient: raise ValueError('Watch email is required for delivery')
-            prior=[m for m in self.store.list('messages',conn) if conversation and m['conversation_id']==conversation['id']
+            prior=[m for m in self.store.list('messages',conn) if m['conversation_id']==conversation['id']
                    and m['id']!=message_id and m.get('email_message_id') and m['status'] in {'sent','delivered','received'}]
-            subject=self._conversation_subject(conn, conversation) if conversation else message['subject']
+            subject=self._conversation_subject(conn, conversation)
             message.pop('in_reply_to', None)
             message.pop('references', None)
             message.update(status='sending',to=recipient,sender=self._mailbox(conn),transport=self.mail_status['mode'],send_started_at=self.store.clock())
@@ -342,7 +320,7 @@ class Service:
                        and m['status'] in {'delivered','sent'} for m in self.store.list('messages', conn)):
                 raise ValueError('A queued notification must be delivered before receiving a reply')
             client = self.store.get('clients', conversation['client_id'], conn)
-            expected_sender=client['details'].get('email','')
+            expected_sender=self._recipient(conversation,conn)
             sender=validate_client({'email':expected_sender if sender is None else sender})['email']
             if sender.casefold()!=expected_sender.casefold():
                 raise ValueError('Sender does not match the conversation recipient')
@@ -359,7 +337,7 @@ class Service:
                 conversation['state'] = 'queued'
             self.store.put('conversations', conversation, conn)
             return self.store.event('agent_episode', {'conversation_id': conversation_id, 'message_id': message['id'],
-                                     'read_only':read_only}, 'reply:'+message['id'], conn)
+                                     'read_only':read_only,'trigger':'email_received'}, 'reply:'+message['id'], conn)
 
     def receive_emails(self) -> int:
         """Persist fresh, correlated replies once and queue bounded agent events.
@@ -422,7 +400,7 @@ class Service:
                 if self.store.get('watches',conversation['watch_id'],conn)['state']=='deleted':
                     self.store.put('mail_receipts',receipt,conn); continue
                 client=self.store.get('clients',conversation['client_id'],conn)
-                if incoming.get('sender','').casefold()!=client['details'].get('email','').casefold():
+                if incoming.get('sender','').casefold()!=self._recipient(conversation,conn).casefold():
                     self.store.put('mail_receipts',receipt,conn); continue
                 if outbound['status'] in {'sending','delivery_unknown'}:
                     # A correlated reply from the expected recipient proves this
@@ -463,9 +441,10 @@ class Service:
             conversation = self.store.get('conversations', conversation_id, conn)
             if not conversation or conversation['state'] not in RECOVERABLE:
                 raise ValueError('Conversation is not safely resumable')
+            previous_state=conversation['state']
             conversation['state'] = 'queued'
             self.store.put('conversations', conversation, conn)
-            return self.store.event('agent_episode', {'conversation_id': conversation_id}, 'resume:'+new_id(), conn)
+            return self.store.event('agent_episode', {'conversation_id': conversation_id,'trigger':'operator_resume','previous_state':previous_state}, 'resume:'+new_id(), conn)
 
     def snapshot(self) -> dict:
         """Return JSON state for local inspection, including separate provider truth."""

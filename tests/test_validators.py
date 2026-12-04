@@ -1,3 +1,4 @@
+from workflow_support import poll_and_notify, create_watch_and_prepare, reply_traces, prepare_initial_events
 """Saved-profile validation and agent integration; no external services are used."""
 import copy
 import json
@@ -5,9 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from reservation_lab.agent import Agent, ScriptedModel, TOOL_SCHEMAS
+from reservation_lab.agent import Agent, TOOL_SCHEMAS
+from reservation_lab.scripted import ScriptedModel
 from reservation_lab.mail import SimulatedMailTransport
-from reservation_lab.prompting import compose_prompt, prompt_paths
+from reservation_lab.prompting import open_stage
 from reservation_lab.provider import FakeReservationClient
 from reservation_lab.service import Service
 from reservation_lab.storage import Store
@@ -35,17 +37,17 @@ class ValidatorTests(unittest.TestCase):
     def watch(self):
         # Match profile-sourced booking data without depending on the sign-in UI.
         client = {key:self.user.get(key,'') for key in ('name','email','phone','arrival_time')}
-        return self.service.create_watch(dict(WATCH,client=dict(client,payment_reference='test_ok')),
+        return create_watch_and_prepare(self.service,dict(WATCH,client=dict(client,payment_reference='test_ok')),
                                          user_id=self.user['id'])
 
     def test_watch_uses_the_normalized_persisted_account_id(self):
-        watch = self.service.create_watch(dict(WATCH,client={'email':self.user['email']}),
+        watch = create_watch_and_prepare(self.service,dict(WATCH,client={'email':self.user['email']}),
                                           user_id=' '+self.user['id']+' ')
         self.assertEqual(watch['user_id'],self.user['id'])
 
     def test_unknown_user_cannot_leave_orphaned_watch_or_client_records(self):
         with self.assertRaisesRegex(ValueError,'Unknown registered user'):
-            self.service.create_watch(WATCH,user_id='unknown')
+            create_watch_and_prepare(self.service,WATCH,user_id='unknown')
         self.assertEqual(self.store.list('watches'),[])
         self.assertEqual(self.store.list('clients'),[])
 
@@ -53,8 +55,8 @@ class ValidatorTests(unittest.TestCase):
         watch = watch or self.watch()
         self.provider.expose(dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03',
             required_fields=['name','email','payment_reference']))
-        self.service.poll()
-        conversation = next(c for c in self.store.list('conversations') if c['watch_id']==watch['id'])
+        poll_and_notify(self.service)
+        conversation = next(c for c in self.store.list('conversations') if c['watch_id']==watch['id'] and c.get('offer_id'))
         for message in self.store.list('messages'):
             if message['status']=='queued':
                 self.service.deliver(message['id'])
@@ -98,13 +100,14 @@ class ValidatorTests(unittest.TestCase):
         watch = self.watch()
         self.assertEqual(watch['user_validation']['missing_fields'], ['payment_method'])
         reminder = self.store.list('messages')[0]
-        self.assertEqual(reminder['kind'], 'user_details_reminder')
+        self.assertIsNotNone(reminder['conversation_id'])
         self.assertIn('payment method', reminder['body'])
         self.assertIn('/profile', reminder['body'])
         self.assertNotIn('test_ok', reminder['body'])
         self.service.deliver(reminder['id'])
         self.assertEqual(self.store.get('messages',reminder['id'])['status'], 'delivered')
-        self.assertEqual(self.store.list('conversations'), [])
+        self.assertEqual(len(self.store.list('conversations')),1)
+        self.assertIsNone(self.store.list('conversations')[0]['offer_id'])
 
     def test_complete_user_creates_watch_without_a_reminder(self):
         self.payment()
@@ -126,12 +129,14 @@ class ValidatorTests(unittest.TestCase):
         self.service.deliver(reminder['id'])
         self.assertEqual(self.store.get('messages',reminder['id'])['status'], 'cancelled')
 
-    def test_completed_profile_cancels_an_unsent_stale_reminder(self):
+    def test_delivery_preserves_the_model_authored_message_after_profile_changes(self):
         self.watch()
         reminder = self.store.list('messages')[0]
+        original=reminder['body']
         self.payment()
         self.service.deliver(reminder['id'])
-        self.assertEqual(self.store.get('messages',reminder['id'])['status'],'cancelled')
+        self.assertEqual(self.store.get('messages',reminder['id'])['status'],'delivered')
+        self.assertEqual(self.store.get('messages',reminder['id'])['body'],original)
 
     def test_queued_reminders_do_not_thread_different_watches_together(self):
         self.watch()
@@ -147,7 +152,7 @@ class ValidatorTests(unittest.TestCase):
         conversation, event = self.episode()
         result = Agent(self.store,self.provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
         self.assertEqual(result['state'], 'waiting_information')
-        traces = self.store.list('traces')
+        traces = reply_traces(self.store)
         self.assertEqual([t['name'] for t in traces], ['validate_user_details','contact_user'])
         self.assertEqual(traces[0]['arguments'], {'user_id':self.user['id']})
         self.assertEqual(self.store.list('attempts'), [])
@@ -155,7 +160,7 @@ class ValidatorTests(unittest.TestCase):
         self.assertIn('payment method',notice['body'])
         self.assertIn('/profile',notice['body'])
         Agent(self.store,self.provider,ScriptedModel()).run(conversation['id'],event['id'])
-        self.assertEqual(len(self.store.list('traces')), 2)
+        self.assertEqual(len(reply_traces(self.store)), 2)
 
     def test_agent_exposes_owner_id_and_rejects_other_users(self):
         self.payment()
@@ -168,7 +173,7 @@ class ValidatorTests(unittest.TestCase):
                                   'arguments':{'user_id':'google_other'}}]}
         Agent(self.store,self.provider,WrongUser(),tool_budget=1).run(conversation['id'],event['id'])
         self.assertEqual(seen[0]['user_id'],self.user['id'])
-        self.assertEqual(self.store.list('traces')[0]['result']['reason_code'],'invalid_arguments')
+        self.assertEqual(reply_traces(self.store)[0]['result']['reason_code'],'invalid_arguments')
         self.assertNotIn('pm_saved_private',json.dumps(seen))
 
     def test_profile_completion_allows_a_later_reply_to_book(self):
@@ -181,8 +186,8 @@ class ValidatorTests(unittest.TestCase):
         result = Agent(self.store,self.provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
         self.assertEqual(result['state'],'confirmed')
         self.assertEqual(len(self.store.list('attempts')),1)
-        traces = [t['name'] for t in self.store.list('traces') if t['episode_id']==result['id']]
-        self.assertEqual(traces, ['validate_user_details','lookup_availability','make_booking'])
+        traces = [t['name'] for t in reply_traces(self.store) if t['episode_id']==result['id']]
+        self.assertEqual(traces, ['validate_user_details','lookup_availability','make_booking','contact_user'])
 
     def test_confirmed_followup_validates_without_changing_known_booking(self):
         self.payment()
@@ -197,7 +202,7 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(result['state'],'confirmed')
         self.assertEqual(self.store.get('watches',conversation['watch_id'])['state'],'confirmed')
         self.assertEqual(len(self.store.list('attempts')),1)
-        traces = [t['name'] for t in self.store.list('traces') if t['episode_id']==result['id']]
+        traces = [t['name'] for t in reply_traces(self.store) if t['episode_id']==result['id']]
         self.assertEqual(traces,['validate_user_details','contact_user'])
         notice = next(m for m in self.store.list('messages') if m['status']=='queued')['body']
         self.assertIn('confirmed',notice)
@@ -232,8 +237,9 @@ class ValidatorTests(unittest.TestCase):
         schema = next(t for t in TOOL_SCHEMAS if t['name']=='validate_user_details')
         self.assertEqual(schema['parameters']['required'],['user_id'])
         self.assertFalse(schema['parameters']['additionalProperties'])
-        self.assertIn('tools/validate_user_details.md',prompt_paths())
-        prompt = compose_prompt()
+        opened=open_stage('watch')
+        self.assertIn('tools/validate_user_details.md',opened['resources'])
+        prompt=opened['content']
         for text in ('# Tool: validate_user_details','`user_id`','payment_method','/profile'):
             self.assertIn(text,prompt)
 

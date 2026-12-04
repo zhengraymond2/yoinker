@@ -1,3 +1,4 @@
+from workflow_support import poll_and_notify, create_watch_and_prepare, reply_traces, prepare_initial_events
 """Offline state-machine tests; fixture decisions do not test LLM language quality."""
 from reservation_lab.mail import SimulatedMailTransport
 import copy
@@ -8,7 +9,8 @@ from pathlib import Path
 from reservation_lab.storage import Store
 from reservation_lab.provider import FakeReservationClient
 from reservation_lab.service import Service
-from reservation_lab.agent import Agent, ScriptedModel, TOOL_SCHEMAS
+from reservation_lab.agent import Agent, TOOL_SCHEMAS
+from reservation_lab.scripted import ScriptedModel
 from reservation_lab.worker import Worker
 
 
@@ -26,8 +28,8 @@ class EngineTests(unittest.TestCase):
         self.provider = FakeReservationClient(self.store)
         self.service = Service(self.store, self.provider, mail_transport=SimulatedMailTransport())
         self.offer = self.provider.expose(dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03', max_group_size=6, vehicle_types=['car'], max_vehicle_length=20, required_fields=['name', 'payment_reference'], scenario='success', expires_at=self.clock()+1000))
-        self.watch = self.service.create_watch(dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03', group_size=2, vehicle_type='car', vehicle_length=4, preferences='Quiet site if available', client={'name':'Ada', 'email':'rwen6228@gmail.com', 'payment_reference':'test_ok'}))
-        self.assertEqual(self.service.poll(), 1)
+        self.watch = create_watch_and_prepare(self.service,dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03', group_size=2, vehicle_type='car', vehicle_length=4, preferences='Quiet site if available', client={'name':'Ada', 'email':'rwen6228@gmail.com', 'payment_reference':'test_ok'}))
+        self.assertEqual(poll_and_notify(self.service), 1)
         self.conversation = self.store.list('conversations')[0]
 
     def delivered(self):
@@ -42,13 +44,13 @@ class EngineTests(unittest.TestCase):
         return Agent(self.store, self.provider, model or ScriptedModel(authorize=True), budget).run(self.conversation['id'], event['id'])
 
     def test_poll_delivery_and_booking_are_separate(self):
-        self.assertEqual(self.service.poll(), 0)
+        self.assertEqual(poll_and_notify(self.service), 0)
         self.assertEqual(self.provider.bookings(), [])
         with self.assertRaises(ValueError): self.service.reply(self.conversation['id'], 'Book this site')
         event = self.reply()
         self.assertEqual(self.run_event(event)['state'], 'confirmed')
         self.assertEqual(len(self.provider.bookings()), 1)
-        self.assertEqual({x['name'] for x in TOOL_SCHEMAS}, {'validate_user_details','lookup_availability','contact_user','make_booking'})
+        self.assertEqual({x['name'] for x in TOOL_SCHEMAS}, {'validate_user_details','lookup_availability','contact_user','make_booking','open_prompt','finish'})
         self.assertNotIn('authorization',self.store.get('conversations',self.conversation['id']))
         evidence=self.store.list('attempts')[0]['authorization']
         self.assertEqual(evidence['message_id'],event['payload']['message_id'])
@@ -87,7 +89,7 @@ class EngineTests(unittest.TestCase):
         result=self.run_event(event,model=ScriptedModel(authorize=True,client_updates={'group_size':10}))
         self.assertEqual(result['state'],'incompatible')
         self.assertEqual(self.provider.bookings(),[])
-        self.assertEqual(self.store.list('traces')[0]['result']['reason_code'],'group_size_exceeded')
+        self.assertEqual(reply_traces(self.store)[0]['result']['reason_code'],'group_size_exceeded')
 
     def test_budget_is_durable_and_explicitly_resumable(self):
         event=self.reply(); result=self.run_event(event,budget=1)
@@ -98,7 +100,7 @@ class EngineTests(unittest.TestCase):
     def test_lost_response_unknown_cannot_be_resubmitted(self):
         self.provider.remove(self.offer['id'])
         self.offer=self.provider.expose(dict(location='Lake',start_date='2035-07-01',end_date='2035-07-03',max_group_size=6,vehicle_types=['car'],required_fields=['name'],scenario='response_lost',expires_at=self.clock()+1000))
-        self.service.poll(); self.conversation=self.store.list('conversations')[-1]
+        poll_and_notify(self.service); self.conversation=self.store.list('conversations')[-1]
         event=self.reply()
         self.assertEqual(self.run_event(event)['state'],'outcome_unknown')
         self.assertEqual(len(self.provider.bookings()),1)
@@ -117,7 +119,7 @@ class EngineTests(unittest.TestCase):
             def respond(self,*args): return {'calls':[{'id':'bad','name':'make_booking','arguments':{'offer_id':17}}]}
         result=self.run_event(self.reply(),budget=2,model=BadModel())
         self.assertEqual(result['state'],'budget_exhausted')
-        self.assertTrue(all(t['result']['reason_code']=='invalid_arguments' for t in self.store.list('traces')))
+        self.assertTrue(all(t['result']['reason_code']=='invalid_arguments' for t in reply_traces(self.store)))
 
     def test_worker_without_model_preserves_recoverable_state(self):
         self.reply(); worker=Worker(self.service)
@@ -128,7 +130,7 @@ class EngineTests(unittest.TestCase):
 
     def test_confirmed_watch_cannot_book_another_offer(self):
         other=self.provider.expose(dict(location='Lake',start_date='2035-07-01',end_date='2035-07-03',max_group_size=6,vehicle_types=['car'],required_fields=['name'],expires_at=self.clock()+1000))
-        self.service.poll(); second=next(c for c in self.store.list('conversations') if c['offer_id']==other['id'])
+        poll_and_notify(self.service); second=next(c for c in self.store.list('conversations') if c['offer_id']==other['id'])
         self.run_event(self.reply()); self.delivered()
         event=self.service.reply(second['id'],'Book this too')
         episode=Agent(self.store,self.provider,ScriptedModel(authorize=True)).run(second['id'],event['id'])
@@ -143,11 +145,9 @@ class EngineTests(unittest.TestCase):
             def respond(self,*args): raise RuntimeError('model unavailable')
         failed=Agent(self.store,self.provider,Failing()).run(second['id'],followup['id'])
         self.assertEqual(failed['state'],'model_error')
-        self.assertEqual(failed['related_booking']['offer_id'],self.offer['id'])
-        self.assertEqual(self.store.get('conversations',second['id'])['state'],'closed_other_offer')
-        notice=next(m for m in self.store.list('messages') if m['status']=='queued')['body']
-        self.assertIn('different reservation',notice)
-        self.assertNotIn('This reservation is already confirmed',notice)
+        self.assertEqual(self.store.get('conversations',second['id'])['state'],'model_error')
+        self.assertEqual(self.store.get('conversations',second['id'])['related_booking']['offer_id'],self.offer['id'])
+        self.assertFalse(any(m['status']=='queued' for m in self.store.list('messages')))
         self.assertEqual(len(self.provider.bookings()),1)
         self.assertEqual(len(self.store.list('attempts')),1)
 
@@ -170,7 +170,7 @@ class EngineTests(unittest.TestCase):
                 return {'calls':[{'id':'direct','name':'make_booking','arguments':{'offer_id':context['offer']['id'],'authorization':{'message_id':context['latest_email']['id'],'client_version':context['client_version'],'quote':context['latest_email']['body']}}}]}
         result=self.run_event(self.reply(),budget=1,model=SkipLookup())
         self.assertEqual(result['state'],'budget_exhausted')
-        self.assertEqual(self.store.list('traces')[0]['result']['reason_code'],'fresh_lookup_required')
+        self.assertEqual(reply_traces(self.store)[0]['result']['reason_code'],'fresh_lookup_required')
         self.assertEqual(self.provider.bookings(),[])
 
     def test_concurrent_reply_supersedes_old_model_decision(self):
@@ -191,9 +191,9 @@ class EngineTests(unittest.TestCase):
             def respond(self,context,history,tools):
                 client=store.get('clients',client_id); client['version']+=1; client['details']['group_size']=5; store.put('clients',client)
                 return super().respond(context,history,tools)
-        result=self.run_event(self.reply(),budget=1,model=ConcurrentEdit(authorize=True))
+        result=self.run_event(self.reply(),budget=2,model=ConcurrentEdit(authorize=True))
         self.assertEqual(result['state'],'budget_exhausted')
-        self.assertEqual(self.store.list('traces')[0]['result']['reason_code'],'client_changed')
+        self.assertEqual(reply_traces(self.store)[0]['result']['reason_code'],'client_changed')
         self.assertEqual(self.store.get('clients',client_id)['details']['group_size'],5)
 
     def test_interrupted_model_turn_requires_recovery(self):
@@ -286,7 +286,7 @@ class EngineTests(unittest.TestCase):
                             elif mutation=='quote': auth['quote']='invented consent'
                             elif mutation=='version': auth['client_version']+=1
                         return response
-                result=self.run_event(event,budget=2,model=InvalidEvidence(authorize=True))
+                result=self.run_event(event,budget=3,model=InvalidEvidence(authorize=True))
                 self.assertEqual(result['state'],'budget_exhausted')
                 traces=[t for t in store.list('traces') if t['episode_id']==result['id']]
                 self.assertEqual(traces[-1]['result']['reason_code'],'authorization_evidence_invalid')
@@ -298,7 +298,7 @@ class EngineTests(unittest.TestCase):
         class Followup:
             def respond(self,context,history,tools):
                 seen.append(context)
-                return {'calls':[{'id':'reply','name':'contact_user','arguments':{'message':'Your reservation is confirmed; I have not changed it.'}}]}
+                return {'calls':[{'id':'reply','name':'contact_user','arguments':{'message':'Your reservation is confirmed; I have not changed it.','outcome':'confirmed'}}]}
         result=self.run_event(event,model=Followup())
         self.assertEqual(result['state'],'confirmed')
         self.assertTrue(seen[0]['read_only'])
@@ -309,8 +309,11 @@ class EngineTests(unittest.TestCase):
 
     def test_readonly_lookup_cannot_apply_new_client_edits(self):
         self.run_event(self.reply()); event=self.reply('Change group to ten')
-        result=self.run_event(event,budget=1,model=ScriptedModel(client_updates={'group_size':10}))
-        self.assertEqual(self.store.list('traces')[-1]['result']['reason_code'],'read_only_reply')
+        class ForceLookup:
+            def respond(self,context,history,tools):
+                return {'calls':[{'id':'edit','name':'lookup_availability','arguments':{'offer_id':context['offer']['id'],'client':dict(context['client'],group_size=10)}}]}
+        result=self.run_event(event,budget=1,model=ForceLookup())
+        self.assertEqual(reply_traces(self.store)[-1]['result']['reason_code'],'read_only_reply')
         self.assertEqual(self.store.get('clients',self.watch['client_id'])['details']['group_size'],2)
         self.assertEqual(len(self.store.list('attempts')),1)
 
@@ -341,11 +344,9 @@ class EngineTests(unittest.TestCase):
                     model={'model_error':ModelError(),'model_unconfigured':None,'stopped':NoCalls(),'budget_exhausted':ScriptedModel()}[failure]
                     result=Agent(self.store,self.provider,model,tool_budget=1 if failure=='budget_exhausted' else 8).run(self.conversation['id'],event['id'])
                     self.assertEqual(result['state'],failure)
-                    self.assertEqual(self.store.get('conversations',self.conversation['id'])['state'],known)
+                    self.assertEqual(self.store.get('conversations',self.conversation['id'])['state'],failure)
                     self.assertEqual(self.store.get('watches',self.watch['id'])['state'],known)
-                    notice=next(m for m in self.store.list('messages') if m['status']=='queued')['body']
-                    self.assertNotIn('No reservation has been made',notice)
-                    self.assertIn('already confirmed' if known=='confirmed' else 'may exist',notice)
+                    self.assertFalse(any(m['status']=='queued' for m in self.store.list('messages')))
                     self.assertEqual(len(self.store.list('attempts')),1)
 
     def test_uncertain_sibling_guard_and_model_failure_refer_to_different_offer(self):
@@ -353,7 +354,7 @@ class EngineTests(unittest.TestCase):
         details=dict(location='Lake',start_date='2035-07-01',end_date='2035-07-03',max_group_size=6,vehicle_types=['car'],required_fields=['name'],expires_at=self.clock()+1000)
         lost=self.provider.expose(dict(details,scenario='response_lost'))
         other=self.provider.expose(details)
-        self.service.poll()
+        poll_and_notify(self.service)
         self.offer=lost
         self.conversation=next(c for c in self.store.list('conversations') if c['offer_id']==lost['id'])
         second=next(c for c in self.store.list('conversations') if c['offer_id']==other['id'])
@@ -370,13 +371,9 @@ class EngineTests(unittest.TestCase):
         followup=self.service.reply(second['id'],'Can you explain this other opening?')
         result=Agent(self.store,self.provider,None).run(second['id'],followup['id'])
         self.assertEqual(result['state'],'model_unconfigured')
-        self.assertEqual(result['related_booking']['offer_id'],lost['id'])
         self.assertEqual(self.store.get('conversations',second['id'])['related_booking']['offer_id'],lost['id'])
-        self.assertEqual(self.store.get('conversations',second['id'])['state'],'closed_other_offer')
-        notice=next(m for m in self.store.list('messages') if m['status']=='queued')['body']
-        self.assertIn('different reservation request',notice)
-        self.assertIn('uncertain',notice)
-        self.assertNotIn('No reservation has been made',notice)
+        self.assertEqual(self.store.get('conversations',second['id'])['state'],'model_unconfigured')
+        self.assertFalse(any(m['status']=='queued' for m in self.store.list('messages')))
         self.assertEqual(len(self.store.list('attempts')),1)
         self.assertEqual(len(self.provider.bookings()),1)
 
@@ -390,7 +387,5 @@ class EngineTests(unittest.TestCase):
         result=self.run_event(event,model=NewerMessage())
         self.assertEqual(result['state'],'superseded')
         self.assertEqual(self.store.get('conversations',cid)['state'],'confirmed')
-        notice=next(m for m in self.store.list('messages') if m['status']=='queued')['body']
-        self.assertIn('already confirmed',notice)
-        self.assertNotIn('No booking has been made',notice)
+        self.assertFalse(any(m['status']=='queued' for m in self.store.list('messages')))
         self.assertEqual(len(self.store.list('attempts')),1)

@@ -1,3 +1,4 @@
+from workflow_support import poll_and_notify, create_watch_and_prepare, reply_traces, prepare_initial_events
 """Software contract checks; these do not evaluate an LLM."""
 import tempfile
 import unittest
@@ -140,10 +141,10 @@ class FoundationTests(unittest.TestCase):
 
     def test_poll_notifies_once_for_covering_opening_using_requested_stay_dates(self):
         service = Service(self.store, self.provider)
-        watch = service.create_watch(dict(self.offer_data, group_size=2, client=self.client))
+        watch = create_watch_and_prepare(service,dict(self.offer_data, group_size=2, client=self.client))
         opening = self.provider.expose(dict(self.offer_data, start_date='2026-12-29', end_date='2027-01-05'))
-        self.assertEqual(service.poll(), 1)
-        self.assertEqual(service.poll(), 0)
+        self.assertEqual(poll_and_notify(service), 1)
+        self.assertEqual(poll_and_notify(service), 0)
         messages = self.store.list('messages')
         self.assertEqual(len(messages), 1)
         self.assertEqual(messages[0]['status'], 'queued')

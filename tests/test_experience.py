@@ -1,3 +1,4 @@
+from workflow_support import poll_and_notify, create_watch_and_prepare, reply_traces, prepare_initial_events
 from reservation_lab.mail import SimulatedMailTransport
 """HTTP boundary and evaluation-report tests; these do not measure LLM quality."""
 import http.client
@@ -225,7 +226,7 @@ class ExperienceTests(unittest.TestCase):
         response.read();conn.close()
 
     def test_admin_lists_watch_and_opening_rows_with_accessible_delete_buttons(self):
-        watch = self.service.create_watch({'location':'Row Lake','start_date':'2030-06-01',
+        watch = create_watch_and_prepare(self.service,{'location':'Row Lake','start_date':'2030-06-01',
             'end_date':'2030-06-02','group_size':2,'client':{'email':'row@example.test'}})
         offer = self.service.provider.expose({'location':'Row Lake','start_date':'2030-06-01',
             'end_date':'2030-06-02'})
@@ -298,7 +299,7 @@ class ExperienceTests(unittest.TestCase):
     def test_reset_requires_json_boolean_true_and_preserves_invalid_requests(self):
         watch = {'location':'Pine Lake','start_date':'2030-06-01','end_date':'2030-06-02',
                  'group_size':2,'vehicle_type':'tent','vehicle_length':0,'client':{}}
-        self.service.create_watch(watch)
+        create_watch_and_prepare(self.service,watch)
         headers = {'Content-Type':'application/json','X-CSRF-Token':self.server.csrf_token}
         for invalid in (1, 1.0, 'true', False, None):
             with self.subTest(confirm=invalid):
@@ -307,13 +308,13 @@ class ExperienceTests(unittest.TestCase):
                 self.assertEqual(len(self.service.snapshot()['watches']),1)
         self.assertEqual(self.request('POST','/reset','{"confirm":true}',headers)[0],303)
         self.assertEqual(self.service.snapshot()['watches'],[])
-        self.service.create_watch(watch)
+        create_watch_and_prepare(self.service,watch)
         form = 'csrf=' + self.server.csrf_token + '&confirm=true'
         self.assertEqual(self.request('POST','/reset',form,{'Content-Type':'application/x-www-form-urlencoded'})[0],303)
         self.assertEqual(self.service.snapshot()['watches'],[])
 
     def test_html_escapes_user_content(self):
-        self.service.create_watch({'location':'<script>alert(1)</script>', 'start_date':'2030-06-01',
+        create_watch_and_prepare(self.service,{'location':'<script>alert(1)</script>', 'start_date':'2030-06-01',
             'end_date':'2030-06-02','group_size':2,'vehicle_type':'tent','vehicle_length':0,
             'client':{'name':'Learner','email':'learner@example.test'}}, user_id=self.user['id'])
         _, body = self.request('GET', '/home')
@@ -402,7 +403,7 @@ class ExperienceTests(unittest.TestCase):
         self.assertEqual(self.request('GET','/home',headers=trusted)[0],200)
 
     def test_scripted_runtime_context_excludes_private_expectations(self):
-        from reservation_lab.agent import ScriptedModel
+        from reservation_lab.scripted import ScriptedModel
         original = ScriptedModel.respond
         captured = []
         def capture(model, context, history, tools):

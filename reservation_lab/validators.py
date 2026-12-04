@@ -37,10 +37,3 @@ def validate_user_details(store, user_id, conn=None):
                 'reason_code':'user_details_complete' if not missing else 'user_details_missing' if user else 'user_not_found',
                 'required_fields':list(REQUIRED_USER_FIELDS), 'missing_fields':missing,
                 'profile_path':'/profile'}
-
-
-def user_details_message(result):
-    """Plain reminder suitable for the durable outbox; never request card data."""
-    fields = ', '.join(field.replace('_', ' ') for field in result['missing_fields'])
-    return ('Please complete your '+fields+' in your profile at /profile before I can reserve an opening. '
-            'Add payment methods securely in your profile; do not email card details.')

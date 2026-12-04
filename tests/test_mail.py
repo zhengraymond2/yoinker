@@ -1,3 +1,4 @@
+from workflow_support import poll_and_notify, create_watch_and_prepare, reply_traces, prepare_initial_events
 """Offline transport boundary tests. No SMTP/IMAP connections are made."""
 import json
 import os
@@ -31,10 +32,10 @@ class MailTests(unittest.TestCase):
         self.store=Store(Path(self.tmp.name)/'mail.sqlite', clock=lambda:1000)
         self.transport=StubMail()
         self.service=Service(self.store,mail_transport=self.transport)
-        self.watch=self.service.create_watch({'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03',
+        self.watch=create_watch_and_prepare(self.service,{'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03',
             'group_size':2,'vehicle_type':'car','vehicle_length':4,'client':{'name':'Ada','email':'rwen6228@gmail.com','payment_reference':'test_ok'}})
         self.offer=self.service.provider.expose({'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03'})
-        self.service.poll()
+        poll_and_notify(self.service)
         self.message=self.store.list('messages')[0]
         self.conversation=self.store.list('conversations')[0]
 
@@ -51,7 +52,7 @@ class MailTests(unittest.TestCase):
         message=self.store.get('messages',self.message['id'])
         self.assertEqual(message['status'],'sent')
         self.assertEqual(len(self.transport.sent),1)
-        self.assertEqual(self.transport.sent[0]['subject'],'Reservation at Lake — opening 1')
+        self.assertEqual(self.transport.sent[0]['subject'],'Reservation at Lake — request 1')
         self.assertEqual(self.transport.sent[0]['body'],'Lake\nJuly 1, 2035 – July 3, 2035\n')
         for technical in ('AUTHORIZE','DETAILS','simulated','Reservation Lab',self.offer['id']):
             self.assertNotIn(technical,self.transport.sent[0]['body'])
@@ -61,7 +62,7 @@ class MailTests(unittest.TestCase):
     def test_each_opening_starts_a_separate_email_chain(self):
         self.service.deliver(self.message['id'])
         self.service.provider.expose({'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03'})
-        self.assertEqual(self.service.poll(),1)
+        self.assertEqual(poll_and_notify(self.service),1)
         other=next(m for m in self.store.list('messages') if m['conversation_id']!=self.conversation['id'])
         self.service.deliver(other['id'])
         first, second=self.transport.sent
@@ -70,14 +71,14 @@ class MailTests(unittest.TestCase):
         for message in (first, second):
             self.assertFalse(message.get('in_reply_to'))
             self.assertFalse(message.get('references'))
-        self.assertEqual(self.service.poll(),0)
+        self.assertEqual(poll_and_notify(self.service),0)
 
     def test_follow_up_replies_to_user_within_its_opening_chain(self):
         incoming=self.incoming(subject='Re: '+self.store.get('messages',self.message['id'])['subject'])
         self.transport.incoming=[incoming]
         self.assertEqual(self.service.receive_emails(),1)
         self.service.provider.expose({'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03'})
-        self.service.poll()
+        poll_and_notify(self.service)
         other=next(m for m in self.store.list('messages') if m['conversation_id']!=self.conversation['id'])
         self.service.deliver(other['id'])
         with self.store.transaction() as conn:
@@ -123,7 +124,7 @@ class MailTests(unittest.TestCase):
         self.store.put('messages',message)
         self.service.deliver(message['id'])
         sent=self.transport.sent[0]
-        self.assertEqual(sent['subject'],'Reservation at Lake — opening 1')
+        self.assertEqual(sent['subject'],'Reservation at Lake — request 1')
         self.assertFalse(sent.get('in_reply_to'))
         self.assertFalse(sent.get('references'))
 
@@ -131,7 +132,7 @@ class MailTests(unittest.TestCase):
         settings=MailSettings.from_env({'MAIL_USER':'app@example.test','MAIL_PASSWORD':'synthetic'})
         self.service.mail_transport=SMTPIMAPTransport(settings)
         self.service.provider.expose({'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03'})
-        self.service.poll()
+        poll_and_notify(self.service)
         with patch('reservation_lab.mail.smtplib.SMTP_SSL') as factory:
             factory.return_value.send_message.return_value={}
             for message in self.store.list('messages'):
@@ -173,7 +174,7 @@ class MailTests(unittest.TestCase):
         self.transport.incoming=[incoming]
         self.assertEqual(self.service.receive_emails(),1)
         self.assertEqual(self.service.receive_emails(),0)
-        self.assertEqual(len(self.store.events()),1)
+        self.assertEqual(len([e for e in self.store.events() if e["payload"].get("trigger")=="email_received"]),1)
         messages=[m for m in self.store.list('messages') if m['direction']=='inbound']
         self.assertEqual(len(messages),1)
         self.assertEqual(messages[0]['body'],incoming['body'])
@@ -188,14 +189,14 @@ class MailTests(unittest.TestCase):
         original=self.incoming()
         self.transport.incoming=[dict(original,sender='attacker@example.test')]
         self.assertEqual(self.service.receive_emails(),0)
-        self.assertFalse(self.store.events())
+        self.assertFalse([e for e in self.store.events() if e["payload"].get("trigger")=="email_received"])
         self.transport.incoming=[dict(original,source_id='1:24',uid=24,references=['<unrelated>'],in_reply_to=['<unrelated>'])]
         self.assertEqual(self.service.receive_emails(),0)
         self.transport.incoming=[dict(original,source_id='1:25',uid=25)]
         self.assertEqual(self.service.receive_emails(),1)
         self.transport.incoming=[dict(original,source_id='1:26',uid=26)]
         self.assertEqual(self.service.receive_emails(),0)
-        self.assertEqual(len(self.store.events()),1)
+        self.assertEqual(len([e for e in self.store.events() if e["payload"].get("trigger")=="email_received"]),1)
 
 
 
@@ -233,7 +234,7 @@ class MailTests(unittest.TestCase):
         self.service.delete_watch(self.watch['id'])
         self.transport.incoming=[incoming]
         self.assertEqual(self.service.receive_emails(),0)
-        self.assertFalse(self.store.events())
+        self.assertFalse([e for e in self.store.events() if e["payload"].get("trigger")=="email_received"])
         self.assertEqual(self.store.get('mail_cursors','test-mailbox')['last_uid'],23)
 
     def test_recipient_reply_reconciles_unknown_outgoing_without_resending(self):
@@ -255,11 +256,11 @@ class MailTests(unittest.TestCase):
         original=self.store.event
         with patch.object(self.store,'event',side_effect=RuntimeError('crash before event commit')):
             with self.assertRaises(RuntimeError): self.service.receive_emails()
-        self.assertFalse(self.store.events())
+        self.assertFalse([e for e in self.store.events() if e["payload"].get("trigger")=="email_received"])
         self.assertFalse(self.store.list('mail_receipts'))
         self.assertIsNone(self.store.get('mail_cursors','test-mailbox'))
         self.assertEqual(self.service.receive_emails(),1)
-        self.assertEqual(len(self.store.events()),1)
+        self.assertEqual(len([e for e in self.store.events() if e["payload"].get("trigger")=="email_received"]),1)
 
     def test_watch_recipient_is_independent_of_application_mailbox(self):
         client=self.store.get('clients',self.watch['client_id'])
@@ -272,7 +273,8 @@ class MailTests(unittest.TestCase):
         self.assertEqual(self.service.receive_emails(),1)
 
     def test_any_newer_raw_reply_supersedes_pending_decision(self):
-        from reservation_lab.agent import Agent, ScriptedModel
+        from reservation_lab.agent import Agent
+        from reservation_lab.scripted import ScriptedModel
         incoming=self.incoming(body='Please wait\nDETAILS {bad}\n> Old quoted text')
         prior=self.service.reply(self.conversation['id'],'Book this offer.')
         service=self.service; transport=self.transport
@@ -296,7 +298,7 @@ class MailTests(unittest.TestCase):
         self.assertEqual(status['daemon_mode'],'simulated')
         self.assertTrue(status['daemon_fresh'])
         self.assertEqual(status['daemon_model_kind'],'unconfigured')
-        from reservation_lab.agent import ScriptedModel
+        from reservation_lab.scripted import ScriptedModel
         Worker(self.service,model=ScriptedModel())
         self.assertEqual(self.service.snapshot()['mail']['daemon_model_kind'],'scripted_offline')
         self.store.clock=lambda:2000
@@ -390,17 +392,19 @@ class MailTests(unittest.TestCase):
         self.assertEqual(self.transport.sent[-1]['in_reply_to'],self.transport.sent[0]['email_message_id'])
 
     def test_scripted_authorization_request_uses_customer_language(self):
-        from reservation_lab.agent import Agent, ScriptedModel
+        from reservation_lab.agent import Agent
+        from reservation_lab.scripted import ScriptedModel
         self.service.deliver(self.message['id'])
         event=self.service.reply(self.conversation['id'],'book it')
         episode=Agent(self.store,self.service.provider,ScriptedModel()).run(self.conversation['id'],event['id'])
         self.assertEqual(episode['state'],'waiting_for_user')
-        contact=next(t['arguments']['message'] for t in self.store.list('traces') if t['name']=='contact_user')
+        contact=next(t['arguments']['message'] for t in reply_traces(self.store) if t['name']=='contact_user')
         self.assertIn('Please confirm whether',contact)
         for technical in ('AUTHORIZE','DETAILS','simulated',self.offer['id']): self.assertNotIn(technical,contact)
 
     def test_booking_outcome_email_is_customer_copy_without_internal_identifiers(self):
-        from reservation_lab.agent import Agent, ScriptedModel
+        from reservation_lab.agent import Agent
+        from reservation_lab.scripted import ScriptedModel
         self.service.deliver(self.message['id'])
         event=self.service.reply(self.conversation['id'],'Please reserve this site.')
         episode=Agent(self.store,self.service.provider,ScriptedModel(authorize=True)).run(self.conversation['id'],event['id'])
@@ -418,18 +422,15 @@ class MailTests(unittest.TestCase):
         event=self.service.reply(self.conversation['id'],'Please help.')
         episode=Agent(self.store,self.service.provider,None).run(self.conversation['id'],event['id'])
         self.assertEqual(episode['state'],'model_unconfigured')
-        notice=next(m for m in self.store.list('messages') if m['status']=='queued')
-        self.service.deliver(notice['id'])
-        body=self.transport.sent[-1]['body']
-        for internal in ('OPENAI_API_KEY','model','episode','tool','trace','simulated'): self.assertNotIn(internal,body)
+        self.assertFalse(any(m['status']=='queued' for m in self.store.list('messages')))
 
 
     def test_merged_reference_thread_cannot_authorize_a_different_reservation(self):
         incoming=self.incoming(body='Yes, book this reservation.')
-        other=self.service.create_watch({'location':'Forest','start_date':'2035-07-01','end_date':'2035-07-03',
+        other=create_watch_and_prepare(self.service,{'location':'Forest','start_date':'2035-07-01','end_date':'2035-07-03',
             'group_size':2,'client':{'email':'rwen6228@gmail.com'}})
         self.service.provider.expose({'location':'Forest','start_date':'2035-07-01','end_date':'2035-07-03'})
-        self.service.poll()
+        poll_and_notify(self.service)
         other_conversation=next(c for c in self.store.list('conversations') if c['watch_id']==other['id'])
         other_message=next(m for m in self.store.list('messages') if m['conversation_id']==other_conversation['id'])
         self.service.deliver(other_message['id'])
@@ -453,7 +454,8 @@ class MailTests(unittest.TestCase):
 
     def test_real_imap_invalid_decoded_body_supersedes_old_booking_decision(self):
         from email.message import EmailMessage
-        from reservation_lab.agent import Agent, ScriptedModel
+        from reservation_lab.agent import Agent
+        from reservation_lab.scripted import ScriptedModel
         outgoing=self.incoming()
         event=self.service.reply(self.conversation['id'],'Please book this site')
         mail=EmailMessage(); mail['From']='rwen6228@gmail.com'; mail['To']='yoinker.reservations@gmail.com'
@@ -496,7 +498,7 @@ class MailTests(unittest.TestCase):
                          {'references':'not an array'}, {'in_reply_to':[False]}, {'transport':'smtp-ish'}):
             with self.subTest(metadata=metadata),self.assertRaises(ValueError):
                 self.service.reply(self.conversation['id'],'Hello',**metadata)
-        self.assertFalse(self.store.events())
+        self.assertFalse([e for e in self.store.events() if e["payload"].get("trigger")=="email_received"])
 
 
 if __name__=='__main__': unittest.main()

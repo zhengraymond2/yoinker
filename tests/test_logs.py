@@ -1,3 +1,4 @@
+from workflow_support import poll_and_notify, create_watch_and_prepare, reply_traces, prepare_initial_events
 from reservation_lab.mail import SimulatedMailTransport
 """Durable daemon activity tests. Scripted runs test software, not LLM quality."""
 from contextlib import closing
@@ -8,7 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from reservation_lab.agent import Agent, ScriptedModel
+from reservation_lab.agent import Agent
+from reservation_lab.scripted import ScriptedModel
 from reservation_lab.provider import FakeReservationClient
 from reservation_lab.service import Service
 from reservation_lab.storage import Store
@@ -102,9 +104,9 @@ class LogTests(unittest.TestCase):
         offer = provider.expose(dict(dates, max_group_size=4, vehicle_types=['car'],
             required_fields=['name','email','payment_reference'], scenario=scenario,
             expires_at=self.now+3600))
-        service.create_watch(dict(dates, group_size=2,vehicle_type='car',vehicle_length=4,
+        create_watch_and_prepare(service,dict(dates, group_size=2,vehicle_type='car',vehicle_length=4,
             client={'name':'Ada','email':'ada@example.test','payment_reference':'test_private_reference'}))
-        service.poll()
+        poll_and_notify(service)
         conversation = self.store.list('conversations')[0]
         for message in self.store.list('messages'): service.deliver(message['id'])
         event = service.reply(conversation['id'],'Please book')
@@ -187,7 +189,8 @@ class LogTests(unittest.TestCase):
                 return super().respond(context,history,tools)
         episode=Agent(self.store,ReplyAfterLookup(self.store),Inspect(authorize=True)).run(conversation['id'],first['id'])
         self.assertEqual(episode['state'],'superseded')
-        self.assertEqual(seen,[first['payload']['message_id']])
+        self.assertTrue(seen)
+        self.assertEqual(set(seen),{first['payload']['message_id']})
         self.assertEqual(self.store.list('attempts'),[])
         row=next(e for e in service.snapshot()['daemon_logs'] if e['kind']=='email_processing_completed')
         self.assertEqual(row['email']['body'],'Please book')
@@ -238,7 +241,7 @@ class LogTests(unittest.TestCase):
         self.assertEqual(episode['tool_calls'], 0)
         self.assertEqual(self.store.list('messages'),before_messages)
         self.assertEqual(self.store.list('attempts'),[])
-        self.assertEqual(self.store.list('traces'),[])
+        self.assertEqual(reply_traces(self.store),[])
         self.assertEqual(provider.bookings(),[])
 
     def test_deleted_watch_restart_recovers_submitted_attempt_without_resuming(self):
