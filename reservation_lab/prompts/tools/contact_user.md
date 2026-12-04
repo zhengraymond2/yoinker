@@ -9,6 +9,8 @@ Exactly:
 - `message`: nonempty string, at most 5000 characters; concise natural email text you author from observed facts. It is stripped and rejects invalid Unicode and disallowed control characters.
 - `outcome`: string, one of `waiting_for_user`, `waiting_for_opening`, `waiting_information`, `unavailable`, `incompatible`, `payment_failed`, `failed`, `confirmed`, `outcome_unknown`, `closed_other_offer`, `stopped`.
 
+Use `waiting_information` when a required provider or registered-profile field is still missing. Use `waiting_for_user` when known information is complete and you need permission or a choice. Use `waiting_for_opening` for an active watch with no selected opening. These labels describe different waiting conditions; your message should explain the actual condition.
+
 Choose the outcome yourself. Confirmation, uncertainty or another-offer outcomes must agree with persisted booking facts; a conversational label cannot create provider truth. Recipient, subject chain and conversation are application-correlated; no recipient or conversation override is accepted. Use `finish` instead when no email is useful or no valid recipient is available.
 
 Ask only for returned missing provider/account information or a necessary clarification. Do not expose internal IDs, tool names or reason codes. Do not claim completion from a queued email or a proposed booking. Include the requested stay rather than expanding it to a wider inventory window.

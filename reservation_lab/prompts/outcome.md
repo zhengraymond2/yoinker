@@ -10,6 +10,8 @@ An uncertain submission may already have succeeded. Explain the uncertainty with
 
 Possible `outcome` values are `waiting_for_user`, `waiting_for_opening`, `waiting_information`, `unavailable`, `incompatible`, `payment_failed`, `failed`, `confirmed`, `outcome_unknown`, `closed_other_offer` and `stopped`. These are your explicit report of the business outcome, not a code-selected stage. Execution failures such as model errors or budget exhaustion are separate recoverable application stops, not customer text.
 
+Distinguish missing required fields (`waiting_information`), permission or a customer choice after facts are complete (`waiting_for_user`), and an active watch awaiting inventory (`waiting_for_opening`).
+
 ## Few-shot examples
 
 ### Example 1: Explain a known confirmation

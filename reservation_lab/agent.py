@@ -31,7 +31,7 @@ TOOL_SCHEMAS = [
     {'type':'function', 'name':'lookup_availability', 'description':'Revalidate the selected reservation with all currently known client details. Returns vendor-supplied requirements and compatibility. Unknown values should be null.', 'strict':True,
      'parameters':{'type':'object','properties':{'offer_id':{'type':'string'},'client':CLIENT_SCHEMA},'required':['offer_id','client'],'additionalProperties':False}},
     {'type':'function', 'name':'contact_user', 'description':'Queue the message you wrote in this conversation and finish with your explicit outcome. Do not invent provider confirmation.', 'strict':True,
-     'parameters':{'type':'object','properties':{'message':{'type':'string'},'outcome':{'type':'string','enum':list(OUTCOMES)}},'required':['message','outcome'],'additionalProperties':False}},
+     'parameters':{'type':'object','properties':{'message':{'type':'string'},'outcome':{'type':'string','enum':list(OUTCOMES),'description':'Choose waiting_information for missing required fields; waiting_for_user for permission or a choice after facts are complete; waiting_for_opening for an active watch without an opening. Other outcomes must reflect the observed facts.'}},'required':['message','outcome'],'additionalProperties':False}},
     {'type':'function', 'name':'make_booking',
      'description':'Submit the selected authorized reservation. Application revalidates current details. Never repeat an uncertain submission.',
      'strict':True,
@@ -48,7 +48,7 @@ TOOL_SCHEMAS = [
     {'type':'function','name':'open_prompt','description':'Open checked-in guidance for the stage you select. Navigation consumes the same durable action budget as other calls.','strict':True,
      'parameters':{'type':'object','properties':{'name':{'type':'string','enum':['watch','email','reservation','outcome','recovery']}},'required':['name'],'additionalProperties':False}},
     {'type':'function','name':'finish','description':'Finish without sending an email. Choose an outcome and explain your reason from the observed facts.','strict':True,
-     'parameters':{'type':'object','properties':{'outcome':{'type':'string','enum':list(OUTCOMES)},'reason':{'type':'string'}},'required':['outcome','reason'],'additionalProperties':False}},
+     'parameters':{'type':'object','properties':{'outcome':{'type':'string','enum':list(OUTCOMES),'description':'Choose waiting_information for missing required fields; waiting_for_user for permission or a choice after facts are complete; waiting_for_opening for an active watch without an opening. Other outcomes must reflect the observed facts.'},'reason':{'type':'string'}},'required':['outcome','reason'],'additionalProperties':False}},
 ]
 
 
