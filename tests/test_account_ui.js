@@ -5,17 +5,20 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
+const contactScopes = 'https://www.googleapis.com/auth/user.phonenumbers.read https://www.googleapis.com/auth/user.addresses.read';
+
 function page(importDetails) {
   const state = {posts: [], destination: null};
   const status = {textContent: ''};
+  const importStatus = {textContent: ''};
   const profile = {elements: {name: {value: 'Unsaved name'}, phone: {value: ''}, address: {value: ''}}};
   const importButton = importDetails && {dataset: {googleSub: 'fixture-user'}, addEventListener(event, handler) { state.clickImport = handler; }};
-  const google = {accounts: {oauth2: {initTokenClient(options) { state.authorization = options; return {requestAccessToken() {}}; }}}};
+  const google = {accounts: {oauth2: {initTokenClient(options) { state.authorization = options; return {requestAccessToken(options) { state.tokenOptions = options; }}; }}}};
   const context = {
     window: {google, location: {assign(url) { state.destination = url; }}}, google,
     document: {
       querySelector(selector) { return selector.startsWith('form') ? profile : {content: 'fixture-config'}; },
-      getElementById(id) { return {'account-status': status, 'google-contact-import': importButton}[id] || null; }
+      getElementById(id) { return {'account-status': status, 'google-contact-status': importStatus, 'google-contact-import': importButton}[id] || null; }
     },
     async fetch(url, options) {
       state.posts.push({url, data: JSON.parse(options.body)});
@@ -23,7 +26,7 @@ function page(importDetails) {
     }
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../reservation_lab/static/account.js'), 'utf8'), context);
-  return {state, profile, status, callback: context.window.onGoogleSignIn};
+  return {state, profile, status, importStatus, callback: context.window.onGoogleSignIn};
 }
 
 test('Google callback submits the credential and navigates to the profile', async () => {
@@ -41,20 +44,38 @@ test('a missing Google credential displays a retry message', async () => {
 });
 
 test('contact consent requests phone/address and fills saved details without losing other edits', async () => {
-  const {state, profile, status} = page({phone: '+15551234567', address: '123 Main St'});
+  const {state, profile, importStatus} = page({phone: '+15551234567', address: '123 Main St'});
   state.clickImport();
   assert.match(state.authorization.scope, /user.phonenumbers.read/);
   assert.match(state.authorization.scope, /user.addresses.read/);
-  await state.authorization.callback({access_token: 'short-lived-google-token'});
+  assert.equal(state.tokenOptions.prompt, 'consent');
+  await state.authorization.callback({access_token: 'short-lived-google-token', scope: contactScopes});
   assert.equal(profile.elements.phone.value, '+15551234567');
   assert.equal(profile.elements.address.value, '123 Main St');
   assert.equal(profile.elements.name.value, 'Unsaved name');
-  assert.match(status.textContent, /imported and saved/);
+  assert.match(importStatus.textContent, /imported and saved/);
 });
 
 test('contact consent explains missing data when Google returns only a phone number', async () => {
-  const {state, status} = page({phone: '+15551234567'});
+  const {state, importStatus} = page({phone: '+15551234567'});
   state.clickImport();
-  await state.authorization.callback({access_token: 'short-lived-google-token'});
-  assert.match(status.textContent, /did not return your address/);
+  await state.authorization.callback({access_token: 'short-lived-google-token', scope: contactScopes});
+  assert.match(importStatus.textContent, /did not return your address/);
+});
+
+test('partial Google consent imports only permitted fields', async () => {
+  const {state, profile, importStatus} = page({phone: '+15551234567'});
+  state.clickImport();
+  await state.authorization.callback({access_token: 'short-lived-google-token', scope: contactScopes.split(' ')[0]});
+  assert.deepEqual(state.posts[0].data.fields, ['phone']);
+  assert.equal(profile.elements.phone.value, '+15551234567');
+  assert.match(importStatus.textContent, /address permission/i);
+});
+
+test('declined contact permissions explain why fields cannot be filled', async () => {
+  const {state, importStatus} = page({});
+  state.clickImport();
+  await state.authorization.callback({access_token: 'short-lived-google-token', scope: 'openid'});
+  assert.equal(state.posts.length, 0);
+  assert.match(importStatus.textContent, /allow.*phone.*address/i);
 });

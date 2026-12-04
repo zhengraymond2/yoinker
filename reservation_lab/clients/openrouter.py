@@ -14,8 +14,8 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .agent import TOOL_SCHEMAS
-from .prompting import DIRECTIVE, PROMPT_VERSION
+from ..agent import TOOL_SCHEMAS
+from ..prompting import DIRECTIVE, PROMPT_VERSION
 
 ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions'
 DEFAULT_MODEL = 'openai/gpt-4.1-mini'
@@ -172,7 +172,7 @@ def configured_model(scripted=False, model=None):
     None, allowing the worker to persist a recoverable model_unconfigured state.
     """
     if scripted:
-        from .scripted import ScriptedModel
+        from ..scripted import ScriptedModel
         return ScriptedModel()
     if not os.environ.get('OPENROUTER_API_KEY', '').strip():
         return None

@@ -17,7 +17,7 @@ from reservation_lab.evals import run_evals
 class OpenRouterTests(unittest.TestCase):
     def adapter(self):
         try:
-            return importlib.import_module('reservation_lab.openrouter')
+            return importlib.import_module('reservation_lab.clients.openrouter')
         except ImportError:
             self.fail('OpenRouter adapter is not implemented')
 
@@ -202,11 +202,11 @@ class OpenRouterTests(unittest.TestCase):
 
     def test_nonfinite_call_consumes_budget_without_repeating_model_request(self):
         from reservation_lab.agent import Agent
-        from reservation_lab.mail import SimulatedMailTransport
+        from reservation_lab.clients.mail import SimulatedMailTransport
         from reservation_lab.scripted import ScriptedModel
         from reservation_lab.service import Service
-        from reservation_lab.storage import Store
-        from reservation_lab.worker import Worker
+        from reservation_lab.db.storage import Store
+        from reservation_lab.runtime.worker import Worker
         module=self.adapter()
         with tempfile.TemporaryDirectory() as directory:
             store=Store(directory+'/episode.sqlite')

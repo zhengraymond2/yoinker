@@ -33,7 +33,7 @@ source .venv/bin/activate
 python -m reservation_lab --db lab.sqlite worker
 ```
 
-The CLI loads `.env`; explicitly exported environment variables take precedence. `init --demo` requires an empty environment; omit it if using an existing database. Opening an existing database preserves watches, recipient addresses, messages and attempts as stored. Startup does not migrate recipients or queue upgrade emails; historical simulated mail is never presented as real delivery.
+The CLI loads `.env`; explicitly exported environment variables take precedence. `init --demo` requires an empty environment; omit it if using an existing database. The database persists watches, messages and attempts across restarts. Schema and internal record formats may change during development; there is no upgrade compatibility layer.
 
 Open [Home](http://127.0.0.1:8000/home) to register a watch, [Activity](http://127.0.0.1:8000/log) to inspect the daemon, and [Admin](http://127.0.0.1:8000/admin/watches) to create/list/remove fake openings or list/delete watches. `/` redirects to `/home`. The home page contains the trip-only watch form and that account’s watch status. Sign in with Google in the top right to create watches; the profile icon and your name open `/profile`. Existing watches without an account owner remain visible in local Admin. Navigation is Home / Activity / Admin, with administration consolidated at `/admin/watches`. Email replies belong in your normal mail client. The daemon log updates in place every second, preserving expanded event and email details. Last updated shows the last successful refresh in your browser’s local timezone, including seconds; a failed refresh retains that timestamp and shows a retry notice. Unread activity has a small yellow dot on its row. Leaving the Activity page, switching tabs, or focusing another window marks the loaded logs read; logs arriving while away remain unread. Read status is saved in this browser. Manual refresh remains available. Removed openings stay visible as gray rows in Admin. Mail status separates the web process's configured transport from the daemon's actual mode, recorded with a durable heartbeat. A fresh heartbeat reports real, simulated or unconfigured daemon transport. An absent heartbeat means the daemon has not been observed; a heartbeat older than 600 seconds is stale and current delivery status is unknown. Configuration alone is not evidence of email delivery, and a worker started with `--simulated-email` is always labelled simulated even when the web process has real credentials.
 
@@ -187,6 +187,20 @@ Optional client text may be empty to represent unknown information. Control char
 
 ## Architecture and public interfaces
 
+Application rules stay at the root of `reservation_lab/`: `service.py` coordinates watches and conversations, `agent.py` executes bounded episodes, `provider.py` simulates reservation inventory, and `accounts.py`, `payments.py`, `domain.py` and `validators.py` handle account and reservation rules.
+
+Infrastructure lives in a few focused folders:
+
+| Folder | Contents |
+|---|---|
+| `clients/` | OpenRouter model adapter and SMTP/IMAP email transport. |
+| `db/` | SQLite records, transactions, durable jobs and events. |
+| `runtime/` | Worker loop and local `.env` loading. |
+| `web/` | HTTP request/session handling in `server.py`; HTML rendering in `views.py`. |
+| `static/` | Browser scripts and stylesheet. |
+
+The CLI commands are unchanged. Python callers import infrastructure directly, for example `from reservation_lab.db.storage import Store` and `from reservation_lab.web.server import make_server`.
+
 ```text
 Watch form → application transaction → ordinary worker polling
                                     ↓
@@ -291,6 +305,6 @@ class ReservationClient(Protocol):
     def make_booking(self, offer_id: str, client: dict, idempotency_key: str) -> dict: ...
 ```
 
-`search` maps vendor inventory into stable offer IDs and common constraints. `lookup_availability` returns actual availability/compatibility plus vendor-required and missing fields. `make_booking` revalidates and maps known results into the six structured outcomes, preserving reason codes and useful details. Reuse vendor-supported idempotency keys and reconcile uncertain submissions with the vendor; a timeout cannot safely be treated as a failed booking. A real payment integration would replace synthetic references with secure token handling and explicit purchase authorization. Real SMTP/IMAP email transport is implemented separately in [mail.py](reservation_lab/mail.py); it retains durable outbox work, conversation IDs and inbound deduplication. A future vendor integration would still need authoritative confirmation/reconciliation before clearing an uncertain booking.
+`search` maps vendor inventory into stable offer IDs and common constraints. `lookup_availability` returns actual availability/compatibility plus vendor-required and missing fields. `make_booking` revalidates and maps known results into the six structured outcomes, preserving reason codes and useful details. Reuse vendor-supported idempotency keys and reconcile uncertain submissions with the vendor; a timeout cannot safely be treated as a failed booking. A real payment integration would replace synthetic references with secure token handling and explicit purchase authorization. Real SMTP/IMAP email transport is implemented separately in [clients/mail.py](reservation_lab/clients/mail.py); it retains durable outbox work, conversation IDs and inbound deduplication. A future vendor integration would still need authoritative confirmation/reconciliation before clearing an uncertain booking.
 
 Official references used for the adapters and persistence: [OpenRouter tool calling](https://openrouter.ai/docs/guides/features/tool-calling), [OpenRouter GPT-4.1 mini](https://openrouter.ai/openai/gpt-4.1-mini), [Python sqlite3 transactions](https://docs.python.org/3/library/sqlite3.html#transaction-control), [Python smtplib](https://docs.python.org/3/library/smtplib.html), [Python imaplib](https://docs.python.org/3/library/imaplib.html), and [Gmail App Passwords](https://support.google.com/accounts/answer/185833).

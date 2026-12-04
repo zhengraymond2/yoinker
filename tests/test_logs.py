@@ -1,5 +1,5 @@
 from workflow_support import poll_and_notify, create_watch_and_prepare, reply_traces, prepare_initial_events
-from reservation_lab.mail import SimulatedMailTransport
+from reservation_lab.clients.mail import SimulatedMailTransport
 """Durable daemon activity tests. Scripted runs test software, not LLM quality."""
 from contextlib import closing
 import json
@@ -13,7 +13,7 @@ from reservation_lab.agent import Agent
 from reservation_lab.scripted import ScriptedModel
 from reservation_lab.provider import FakeReservationClient
 from reservation_lab.service import Service
-from reservation_lab.storage import Store
+from reservation_lab.db.storage import Store
 
 
 class LogTests(unittest.TestCase):

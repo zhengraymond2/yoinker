@@ -75,7 +75,7 @@ class EvalWorkflowTests(unittest.TestCase):
                 captured.append(context)
                 raise RuntimeError('Intentional software probe; no model request')
         with patch.dict(os.environ,{'OPENROUTER_API_KEY':'configured-test-only'},clear=True), \
-                patch('reservation_lab.openrouter.OpenRouterModel',return_value=Probe()):
+                patch('reservation_lab.clients.openrouter.OpenRouterModel',return_value=Probe()):
             report=run_evals('dev')
         self.assertTrue(captured)
         self.assertTrue(all(context['trigger']=='opening_detected' for context in captured))

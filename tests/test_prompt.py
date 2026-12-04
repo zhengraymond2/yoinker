@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from reservation_lab.agent import TOOL_SCHEMAS
 from reservation_lab.domain import CLIENT_FIELDS
-from reservation_lab.openrouter import OpenRouterModel
+from reservation_lab.clients.openrouter import OpenRouterModel
 from reservation_lab.prompting import DIRECTIVE, PROMPT_VERSION, STAGE_NAMES, STAGE_RESOURCES, open_stage
 
 
@@ -24,7 +24,7 @@ class PromptContractTests(unittest.TestCase):
         self.assertNotIn('# Tool: lookup_availability', DIRECTIVE)
         response={'choices':[{'message':{'role':'assistant','content':None,'tool_calls':[
             {'id':'open','type':'function','function':{'name':'open_prompt','arguments':'{"name":"email"}'}}]}}]}
-        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test-only-key'},clear=True), patch('reservation_lab.openrouter.build_opener') as factory:
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test-only-key'},clear=True), patch('reservation_lab.clients.openrouter.build_opener') as factory:
             factory.return_value.open.return_value=io.BytesIO(json.dumps(response).encode())
             model=OpenRouterModel()
             model.respond({'event':{'kind':'agent_episode','payload':{'trigger':'email_received'}}},[],TOOL_SCHEMAS)
