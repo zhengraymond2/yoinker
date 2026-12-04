@@ -1,6 +1,7 @@
 """Software boundary tests for real OpenRouter requests; no model calls occur."""
 import importlib
 import hashlib
+import copy
 import io
 import json
 import os
@@ -75,6 +76,47 @@ class OpenRouterTests(unittest.TestCase):
             self.assertEqual(payload.get('tool_choice'),'required')
             self.assertEqual(model.configuration['application_tool_execution'],'serial')
             self.assertNotIn('parallel_tool_calls',model.configuration)
+
+    def test_initial_request_can_expose_only_prompt_navigation(self):
+        module=self.adapter()
+        navigation=next(tool for tool in TOOL_SCHEMAS if tool['name']=='open_prompt')
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
+            factory.return_value.open.return_value=self.response()
+            module.OpenRouterModel().respond({},[],[navigation])
+            payload=json.loads(factory.return_value.open.call_args.args[0].data)
+        self.assertEqual([tool['function']['name'] for tool in payload['tools']],['open_prompt'])
+        self.assertEqual(payload['tool_choice'],'required')
+
+    def test_tool_subset_rejects_empty_unknown_duplicate_and_altered_schemas(self):
+        module=self.adapter()
+        navigation=next(tool for tool in TOOL_SCHEMAS if tool['name']=='open_prompt')
+        changed=copy.deepcopy(navigation)
+        changed['parameters']={'type':'object','properties':{'unsafe_path':{'type':'string'}}}
+        invalid=[[],[navigation,navigation],[dict(navigation,name='read_arbitrary_file')],
+                 [changed],[None],'open_prompt']
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
+            model=module.OpenRouterModel()
+            for tools in invalid:
+                with self.subTest(tools=tools),self.assertRaises(ValueError):
+                    model.respond({},[],tools)
+            self.assertFalse(factory.return_value.open.called)
+
+    def test_narrowed_tool_subset_keeps_previous_booking_call_and_result(self):
+        module=self.adapter()
+        navigation=next(tool for tool in TOOL_SCHEMAS if tool['name']=='open_prompt')
+        assistant={'role':'assistant','content':None,'tool_calls':[
+            {'id':'prior-book','type':'function','function':{'name':'make_booking','arguments':'{}'}}]}
+        history=[{'type':'model','output':[assistant]},
+                 {'type':'tool','call_id':'prior-book','name':'make_booking',
+                  'result':{'status':'confirmed','booking_id':'known-booking'}}]
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
+            factory.return_value.open.return_value=self.response()
+            module.OpenRouterModel().respond({},history,[navigation])
+            payload=json.loads(factory.return_value.open.call_args.args[0].data)
+        self.assertEqual([tool['function']['name'] for tool in payload['tools']],['open_prompt'])
+        self.assertEqual(payload['messages'][2],assistant)
+        self.assertEqual(payload['messages'][3]['tool_call_id'],'prior-book')
+        self.assertEqual(json.loads(payload['messages'][3]['content']),{'status':'confirmed','booking_id':'known-booking'})
 
     def test_tool_calls_and_reasoning_are_replayed_with_matching_results(self):
         module=self.adapter()

@@ -20,7 +20,7 @@ from .prompting import DIRECTIVE, PROMPT_VERSION
 ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions'
 DEFAULT_MODEL = 'openai/gpt-4.1-mini'
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-TOOL_NAMES = frozenset(tool['name'] for tool in TOOL_SCHEMAS)
+TOOL_DEFINITIONS = {tool['name']:tool for tool in TOOL_SCHEMAS}
 
 
 def _reject_nonfinite(value):
@@ -82,9 +82,20 @@ class OpenRouterModel:
         Malformed JSON arguments are passed as None to the application tool
         validator and consume the usual durable budget. Transport/provider error
         bodies are intentionally excluded from exceptions and persistent traces.
+        ``tools`` is a nonempty list of distinct canonical tool definitions.
+        The runtime may expose only navigation initially and add documented tools
+        after the model opens prompts. Prior assistant calls and tool results
+        remain in history even when a later request exposes a different subset.
         """
-        if len(tools) != len(TOOL_NAMES) or {tool.get('name') for tool in tools} != TOOL_NAMES:
-            raise ValueError('OpenRouter agent requires the canonical reservation and workflow tools')
+        if not isinstance(tools,list) or not tools:
+            raise ValueError('OpenRouter requires a nonempty subset of canonical tools')
+        names=[]
+        for tool in tools:
+            name=tool.get('name') if isinstance(tool,dict) else None
+            if (not isinstance(name,str) or name not in TOOL_DEFINITIONS
+                    or tool!=TOOL_DEFINITIONS[name] or name in names):
+                raise ValueError('OpenRouter tools must be distinct canonical definitions')
+            names.append(name)
         messages = [{'role': 'system', 'content': DIRECTIVE},
                     {'role': 'user', 'content': json.dumps(context, sort_keys=True)}]
         for entry in history:
