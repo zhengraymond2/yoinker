@@ -25,8 +25,9 @@ def _e(value):
     return escape(str(value), quote=True)
 
 
-def _details(value, title='Inspect data'):
-    return '<details><summary>' + _e(title) + '</summary><pre>' + _e(json.dumps(value, indent=2)) + '</pre></details>'
+def _details(value, title='Inspect data', kind=None):
+    attribute = ' data-detail-kind="' + _e(kind) + '"' if kind else ''
+    return '<details' + attribute + '><summary>' + _e(title) + '</summary><pre>' + _e(json.dumps(value, indent=2)) + '</pre></details>'
 
 
 def _input(name, label, value='', kind='text', extra=''):
@@ -131,13 +132,22 @@ def _diagnostic_summary(records):
     return summaries
 
 
+def _email_contents(entry):
+    email = entry.get('email')
+    if entry.get('kind') != 'email_sent' or not isinstance(email,dict):
+        return ''
+    provenance = '' if email.get('content_source') == 'sent_snapshot' else (
+        '<p class="muted small">Legacy stored message; exact sent content was not captured.</p>')
+    return '<details data-detail-kind="email"><summary>Email contents</summary>' + provenance + '<p><strong>To:</strong> ' + _e(email.get('to') or 'Not recorded') + '</p><p><strong>Subject:</strong> ' + _e(email.get('subject') or 'Not recorded') + '</p><pre>' + _e(email.get('body','')) + '</pre></details>'
+
+
 def _log(state, csrf):
     events = []
     for entry in reversed(state.get('daemon_logs',[])):
         kind = entry.get('kind','event')
         events.append('<li class="log-entry" data-event-id="' + _e(entry['id']) + '"><div class="log-meta"><time>' + _e(_timestamp(entry.get('created_at')))
             + '</time><span class="event-kind">' + _e(kind.replace('_',' ')) + '</span></div><p>'
-            + _e(entry.get('message','')) + '</p>' + (_details(entry['details'],'Event details') if entry.get('details') else '') + '</li>')
+            + _e(entry.get('message','')) + '</p>' + (_details(entry['details'],'Event details',kind='event') if entry.get('details') else '') + _email_contents(entry) + '</li>')
     activity = '<ol class="activity" id="log-events">' + ''.join(events) + '</ol><div class="empty" id="log-empty"' + (' hidden' if events else '') + '><p>No daemon activity yet. Create a watch, expose a matching opening in Admin, and keep the worker running.</p></div>'
     resume_forms = []
     for conversation in state['conversations']:
@@ -146,7 +156,7 @@ def _log(state, csrf):
             resume_forms.append(_form(csrf,'/resume','<input type="hidden" name="conversation_id" value="' + _e(conversation['id']) + '"><p>'
                 + _e(conversation['state'].replace('_',' ')) + ' · conversation <code>' + _e(conversation['id']) + '</code></p><button class="quiet">Resume episode</button>'))
     diagnostics = ''.join(_details(_diagnostic_summary(state[key]),label) for label,key in [('Booking attempts','attempts'),('Agent episodes','episodes'),('Tool traces','traces'),('Durable jobs','jobs'),('Event history','events'),('Provider booking truth','provider_bookings')])
-    return _mail_notice(state.get('mail',UNCONFIGURED_MAIL),operator=True) + '<section class="panel"><div class="section-heading"><h2>Daemon activity</h2><a class="button quiet" href="/log">Refresh log</a></div><p class="muted small"><span id="log-refresh-status" role="status">Updates every second</span> · Newest first · UTC · Queued email is pending. Sent email was accepted by SMTP; it is not a guarantee of inbox delivery.</p>' + activity + '</section><details class="operator-section"><summary>State, tool traces and recovery</summary><p class="muted small">Summaries omit client details, email bodies and model history.</p><p><a href="/api/state">Inspect raw JSON state</a> · <a href="/api/log">Inspect JSON log</a></p>' + ''.join(resume_forms) + diagnostics + '</details>'
+    return _mail_notice(state.get('mail',UNCONFIGURED_MAIL),operator=True) + '<section class="panel"><div class="section-heading"><h2>Daemon activity</h2><a class="button quiet" href="/log">Refresh log</a></div><p class="muted small"><span id="log-refresh-status" role="status">Waiting for first update</span> · Newest first · UTC · Queued email is pending. Sent email was accepted by SMTP; it is not a guarantee of inbox delivery.</p>' + activity + '</section><details class="operator-section"><summary>State, tool traces and recovery</summary><p class="muted small">Diagnostic summaries omit client details and model history. Sent email contents appear only in the matching email activity entry.</p><p><a href="/api/state">Inspect raw JSON state</a> · <a href="/api/log">Inspect JSON log</a></p>' + ''.join(resume_forms) + diagnostics + '</details>'
 
 
 def _delete_button(csrf, action, key, value, label, disabled=False):
