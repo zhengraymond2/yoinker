@@ -6,3 +6,5 @@ __pycache__/
 .env
 .worktrees/
 eval-results/
+build/
+dist/
