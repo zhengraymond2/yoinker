@@ -37,20 +37,34 @@ def _form(csrf, action, contents):
 
 
 def _mail_notice(mail, operator=False):
-    mode = mail.get('mode','unconfigured')
-    if mode == 'real' and mail.get('configured'):
-        text = ('Real email configured. Sent means SMTP accepted the message; inbox delivery is not independently verified.'
-                if operator else 'Notifications and follow-up questions arrive by email. Reply there to continue.')
+    # Web and worker processes may have different flags/environments. Only a
+    # fresh worker heartbeat describes the transport the daemon is actually using.
+    configured_mode = mail.get('configured_mode',mail.get('mode','unconfigured'))
+    daemon_mode = mail.get('daemon_mode')
+    last_seen = mail.get('daemon_last_seen')
+    fresh = mail.get('daemon_fresh') is True
+    style = 'warning'
+    if fresh and daemon_mode == 'simulated':
+        text = 'Daemon is running in simulated email mode. No real email is sent.'
+    elif fresh and daemon_mode == 'real':
+        text = 'Daemon is running with real email transport. SMTP acceptance is recorded for each sent message.'
         style = 'connected'
-    elif mode == 'simulated':
-        text = 'Offline email transport: messages are simulated. No real email is sent.'
-        style = 'warning'
+    elif fresh and daemon_mode == 'unconfigured':
+        text = 'Daemon is running; email is not configured. Notifications remain queued.'
+    elif last_seen is not None or daemon_mode is not None:
+        text = 'Daemon status is stale; current email delivery status is unknown. Check that the worker is running.'
     else:
-        text = 'Email is not configured. Watches are saved and notifications stay queued until email is connected.'
-        style = 'warning'
-    return f'<aside class="notice {style}"><p>{_e(text)}</p>' + (
-        '<p class="muted">Configure the mailbox locally using the README email setup, then restart the worker. '
-        + _e(mail.get('reason','')) + '</p>' if operator and mode == 'unconfigured' else '') + '</aside>'
+        text = 'Daemon has not been observed. Start the worker to send notifications and process email replies.'
+    extra = ''
+    if operator:
+        configured_label = {'real':'real SMTP/IMAP','simulated':'simulated email (offline)',
+                            'unconfigured':'unconfigured'}.get(configured_mode,'unconfigured')
+        extra = '<p class="muted">Web configuration: ' + _e(configured_label) + '. Configuration does not prove delivery.</p>'
+        if last_seen is not None:
+            extra += '<p class="muted">Last daemon heartbeat: ' + _e(_timestamp(last_seen)) + '.</p>'
+        if (fresh and daemon_mode == 'unconfigured') or (not fresh and configured_mode == 'unconfigured'):
+            extra += '<p class="muted">Configure the mailbox locally using the README email setup, then restart the worker.</p>'
+    return f'<aside class="notice {style}"><p>{_e(text)}</p>' + extra + '</aside>'
 
 
 def _home(state, csrf):
