@@ -149,6 +149,17 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(len(self.store.jobs()), 1)
         self.assertEqual(self.store.jobs()[0]['kind'], 'unrelated')
 
+    def test_event_job_key_collision_reverse_order_is_rejected(self):
+        event = self.store.event('agent_episode', {'conversation_id':'one'}, 'r1')
+        with self.assertRaises(ValueError):
+            self.store.enqueue('deliver_message', {'message_id':'two'}, 'event:r1')
+        self.assertEqual(len(self.store.jobs()), 1)
+        self.assertEqual(self.store.jobs()[0]['id'], event['job_id'])
+        self.assertEqual(self.store.events()[0]['id'], event['id'])
+        self.assertEqual(self.store.enqueue('agent_episode', {'conversation_id':'one'}, 'event:r1'), event['job_id'])
+        with self.assertRaises(ValueError):
+            self.store.enqueue('agent_episode', {'conversation_id':'changed'}, 'event:r1')
+
     def test_removed_and_expired_offers(self):
         offer = self.provider.expose(dict(self.offer_data, expires_at=self.now + 5))
         self.now += 6
