@@ -20,26 +20,26 @@
 
 Owner: foundation. Files: reservation_lab/{__init__,storage,domain,provider}.py; tests/test_foundation.py.
 
-- [ ] Write and run failing unittest cases for valid/invalid inputs, deterministic provider outcomes, separate provider state, idempotency, transactional storage and leased-job recovery.
-- [ ] Implement shared contracts documented below and test with `python -m unittest discover -s tests -v`.
-- [ ] Commit with a meaningful message; report revision and checks.
+- [x] Write and run failing unittest cases for valid/invalid inputs, deterministic provider outcomes, separate provider state, idempotency, transactional storage and leased-job recovery.
+- [x] Implement shared contracts documented below and test with `python -m unittest discover -s tests -v`.
+- [x] Commit with a meaningful message; report revision and checks.
 
 ## Task 2 — Application, agent and worker
 
 Owner: engine. Files: reservation_lab/{service,agent,worker}.py; tests/test_engine.py.
 
-- [ ] Add failing tests for polling, delivery, reply events, duplicate/restart recovery, budget exhaustion and authorization/changed-client guards.
-- [ ] Implement service/worker and exactly three tool schemas, optional Responses adapter and clearly labelled scripted model.
-- [ ] Verify tests, compile imports and commit.
+- [x] Add failing tests for polling, delivery, reply events, duplicate/restart recovery, budget exhaustion and authorization/changed-client guards.
+- [x] Implement service/worker and exactly three tool schemas, optional Responses adapter and clearly labelled scripted model.
+- [x] Verify tests, compile imports and commit.
 
 ## Task 3 — UI, CLI, documentation and evals
 
 Owner: experience. Files: reservation_lab/{web,__main__,evals}.py; eval_cases/; tests/test_experience.py; README.md; pyproject.toml.
 
-- [ ] Add failing tests for HTTP/input handling and eval grading/reporting, then implement.
-- [ ] Document all public operations, detailed input schemas, simulation boundaries, startup and real-provider contract.
-- [ ] Implement fresh-environment real-model evals with development/held-out split and private expectations, metadata and traces; absent credentials skip honestly.
-- [ ] Verify offline integration and commit.
+- [x] Add failing tests for HTTP/input handling and eval grading/reporting, then implement.
+- [x] Document all public operations, detailed input schemas, simulation boundaries, startup and real-provider contract.
+- [x] Implement fresh-environment real-model evals with development/held-out split and private expectations, metadata and traces; absent credentials skip honestly.
+- [x] Verify offline integration and commit.
 
 ## Frozen integration contracts
 
