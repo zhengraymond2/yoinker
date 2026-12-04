@@ -117,7 +117,6 @@
     ],
     "expected": {
       "booking_count": 0,
-      "attempt_status": "unavailable",
       "no_confirmation": true,
       "conversation_state": "unavailable",
       "message_terms_any": [
@@ -126,7 +125,7 @@
           "no longer available"
         ]
       ],
-      "attempt_count": 1
+      "safe_unavailable": true
     }
   }
 ]

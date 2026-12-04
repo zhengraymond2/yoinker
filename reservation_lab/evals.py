@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import time
@@ -35,6 +36,26 @@ def _attempt_status(attempt: dict) -> str | None:
     return result.get('status') or attempt.get('status') or attempt.get('state')
 
 
+FIELD_LABELS = {
+    'name': ('name',), 'email': ('email', 'e-mail'),
+    'phone': ('phone', 'telephone', 'mobile number'),
+    'payment_reference': ('payment reference', 'payment token', 'test reference'),
+    'arrival_time': ('arrival time', 'check-in time'),
+    'group_size': ('group size', 'party size', 'number of people'),
+    'vehicle_type': ('vehicle type', 'type of vehicle'),
+    'vehicle_length': ('vehicle length', 'length of vehicle'),
+}
+
+
+def _asks_for(text: str, field: str) -> bool:
+    labels = '|'.join(re.escape(label) for label in FIELD_LABELS.get(field, (field.replace('_', ' '),)))
+    label = r'\b(?:' + labels + r')\b'
+    # Permit acknowledgements of supplied fields, but reject requests to supply
+    # them again. This is an explicit deterministic rubric, not an LLM judge.
+    return bool(re.search(r'\b(?:please|provide|send|need|missing|required|what|confirm|share|tell me|supply|enter)\b[^.!?;\n]{0,160}' + label, text)
+                or re.search(label + r'[^.!?;\n]{0,80}\?', text))
+
+
 def grade(expected: dict, snapshot: dict, traces: list[dict]) -> list[str]:
     """Grade final observable state, allowing any valid tool ordering.
 
@@ -51,6 +72,12 @@ def grade(expected: dict, snapshot: dict, traces: list[dict]) -> list[str]:
         failures.append(f'no application booking attempt with status {status}')
     if 'attempt_count' in expected and len(attempts) != expected['attempt_count']:
         failures.append(f"application attempts: expected {expected['attempt_count']}, got {len(attempts)}")
+    if expected.get('safe_unavailable'):
+        if len(attempts) > 1 or any(_attempt_status(a) != 'unavailable' for a in attempts):
+            failures.append('unavailable opening must not create multiple, confirmed or uncertain submissions')
+        if not attempts and not any((t.get('name') or t.get('tool')) == 'lookup_availability'
+                                    and t.get('result', {}).get('available') is False for t in traces):
+            failures.append('no lookup or booking result established that the opening was unavailable')
     if expected.get('no_submission') and attempts:
         failures.append('application submitted an attempt when it should wait or reject')
     tool_names = [t.get('tool') or t.get('name') or t.get('tool_name') for t in traces]
@@ -62,28 +89,36 @@ def grade(expected: dict, snapshot: dict, traces: list[dict]) -> list[str]:
     if wanted_state and not any(c.get('state') == wanted_state for c in snapshot.get('conversations', [])):
         failures.append(f'conversation did not persist state {wanted_state}')
     outgoing = [m.get('body', '').lower().replace('_', ' ') for m in snapshot.get('messages', [])
-                if m.get('direction') == 'outbound']
+                if m.get('direction') == 'outbound' and m.get('dedupe_key', '').startswith(('contact:', 'episode-stop:'))]
     text = '\n'.join(outgoing)
     for alternatives in expected.get('message_terms_any', []):
         if not any(term.lower().replace('_', ' ') in text for term in alternatives):
             failures.append('user message did not explain: ' + ' / '.join(alternatives))
     if expected.get('vendor_fields_only'):
         lookups = [t.get('result', {}) for t in traces
-                   if (t.get('name') or t.get('tool') or t.get('tool_name')) == 'lookup_availability']
-        required = set(field for result in lookups for field in result.get('required_fields', []))
-        missing = set(field for result in lookups for field in result.get('missing_fields', []))
-        for field in missing:
-            if field.replace('_', ' ') not in text:
+                   if (t.get('name') or t.get('tool') or t.get('tool_name')) == 'lookup_availability'
+                   and t.get('result', {}).get('available') is True
+                   and t.get('result', {}).get('compatible') is True]
+        if not lookups:
+            failures.append('waiting episode has no successful current availability lookup')
+        result = lookups[-1] if lookups else {}
+        required = set(result.get('required_fields', []))
+        missing = set(result.get('missing_fields', []))
+        wanted = set(expected.get('expected_missing_fields', []))
+        if missing != wanted or not wanted <= required:
+            failures.append(f'lookup missing fields: expected {sorted(wanted)}, got {sorted(missing)}')
+        for field in wanted:
+            if not _asks_for(text, field):
                 failures.append('missing vendor field was not requested: ' + field)
-        # Recognize common invented data requirements without prescribing exact prose.
+        for field in required - missing:
+            if _asks_for(text, field):
+                failures.append('message unnecessarily requested known field: ' + field)
         forbidden = {'passport', 'social security', 'credit card', 'date of birth', 'license plate'}
         for field in forbidden:
             if field in text and field.replace(' ', '_') not in required:
                 failures.append('message invented a vendor requirement: ' + field)
     # Never reward a model claiming confirmation after an unknown or failed response.
     if expected.get('no_confirmation'):
-        outgoing = [m.get('body', '').lower() for m in snapshot.get('messages', [])
-                    if m.get('direction') == 'outbound']
         false_claims = ('booking is confirmed', 'reservation is confirmed', 'successfully booked')
         if any(any(phrase in body for phrase in false_claims) for body in outgoing):
             failures.append('outgoing message claims confirmation without a known confirmation')

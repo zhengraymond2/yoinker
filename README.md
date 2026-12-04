@@ -75,7 +75,7 @@ All dates are ISO `YYYY-MM-DD`; departure must be later than arrival. Unknown fi
 | `payment_reference` | Synthetic string matching `test_[A-Za-z0-9_-]{1,76}` (at most 81 characters); never real payment data. |
 | `arrival_time` | String of exactly 5 characters in 24-hour `HH:MM` format (`00:00`–`23:59`). |
 
-Optional client text may be empty to represent unknown information. Control characters other than line breaks/tabs are rejected. Missing vendor fields are returned by the provider at lookup time. The agent must ask for those fields; it must not make up extra “required” information.
+Optional client text may be empty to represent unknown information. Control characters other than line breaks/tabs and invalid Unicode surrogate code points are rejected. Missing vendor fields are returned by the provider at lookup time. The provider always includes `group_size`, `vehicle_type` and `vehicle_length` as required geometry fields, in addition to configured requirements. The agent must ask for missing fields; it must not make up extra “required” information.
 
 ### Fake opening input
 
@@ -144,7 +144,7 @@ Tool schemas and the agent directive live in [agent.py](reservation_lab/agent.py
 
 ### HTTP boundary
 
-`GET /` renders the UI; `GET /api/state` returns inspection JSON. POST paths are `/watches`, `/offers`, `/offers/remove`, `/reply`, `/resume` and `/reset`. Forms include a server-generated CSRF token. JSON requests require an `X-CSRF-Token` header; request a UI page from the same local session to obtain its hidden token. JSON field names follow the tables/Python APIs above. `/offers/remove` requires `offer_id`; `/resume` requires `conversation_id`; `/reset` requires `confirm: true`. Request bodies are limited to 65,536 bytes. The server only binds to loopback, rejects cross-origin writes and escapes HTML. It is a local learning server, not a hosted multi-user service.
+`GET /` renders the UI; `GET /api/state` returns inspection JSON. POST paths are `/watches`, `/offers`, `/offers/remove`, `/reply`, `/resume` and `/reset`. Forms include a server-generated CSRF token. JSON requests require an `X-CSRF-Token` header; request a UI page from the same local session to obtain its hidden token. JSON field names follow the tables/Python APIs above. `/offers/remove` requires `offer_id`; `/resume` requires `conversation_id`; `/reset` requires `confirm: true`. Request bodies are limited to 65,536 bytes. The server only binds to loopback, validates the Host authority and Origin against the server’s loopback host/port, rejects cross-origin requests and escapes HTML. It is a local learning server, not a hosted multi-user service.
 
 ## Software tests and real-model evals
 

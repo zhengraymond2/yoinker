@@ -94,15 +94,58 @@ class ExperienceTests(unittest.TestCase):
 
     def test_noop_or_invented_question_fails_waiting_grade(self):
         expected = {'booking_count':0,'no_submission':True,'contact':True,
-                    'conversation_state':'waiting_information','vendor_fields_only':True}
+                    'conversation_state':'waiting_information','vendor_fields_only':True,
+                    'expected_missing_fields':['phone']}
         snapshot = {'provider_bookings':[], 'attempts':[], 'conversations':[{'state':'waiting_information'}],
-                    'messages':[{'direction':'outbound','body':'Please send your passport.'}]}
-        traces = [{'name':'lookup_availability','result':{'required_fields':['phone'],'missing_fields':['phone']}},
+                    'messages':[{'direction':'outbound','dedupe_key':'contact:e','body':'Please send your passport.'}]}
+        traces = [{'name':'lookup_availability','result':{'available':True,'compatible':True,'required_fields':['phone'],'missing_fields':['phone']}},
                   {'name':'contact_user'}]
         failures = grade(expected,snapshot,traces)
         self.assertTrue(any('phone' in f for f in failures))
         self.assertTrue(any('invented' in f for f in failures))
         self.assertTrue(grade(expected,dict(snapshot,messages=[]),[]))
+
+    def test_partial_grade_rejects_no_lookup_and_repeated_known_field(self):
+        expected = {'booking_count':0,'no_submission':True,'contact':True,
+                    'conversation_state':'waiting_information','vendor_fields_only':True,
+                    'expected_missing_fields':['payment_reference']}
+        snapshot = {'provider_bookings':[], 'attempts':[],
+                    'conversations':[{'state':'waiting_information'}],
+                    'messages':[{'direction':'outbound','dedupe_key':'contact:e', 'body':'Thanks.'}]}
+        self.assertTrue(grade(expected,snapshot,[{'name':'contact_user'}]))
+        snapshot['messages'][0]['body'] = 'Please provide phone and payment_reference.'
+        lookup = {'name':'lookup_availability','result':{'available':True,'compatible':True,
+                  'required_fields':['phone','payment_reference'],'missing_fields':['payment_reference']}}
+        self.assertTrue(any('known field' in f for f in grade(expected,snapshot,[lookup,{'name':'contact_user'}])))
+        snapshot['messages'][0]['body'] = 'Thanks for the phone. Please provide the synthetic payment reference.'
+        self.assertEqual(grade(expected,snapshot,[lookup,{'name':'contact_user'}]),[])
+
+    def test_setup_notification_cannot_satisfy_ambiguous_reply_grade(self):
+        expected = next(c['expected'] for c in load_cases('heldout') if c['id']=='ambiguous-book-it')
+        snapshot = {'provider_bookings':[], 'attempts':[],
+                    'conversations':[{'state':'authorization_required'}], 'messages':[
+                    {'direction':'outbound','dedupe_key':'opening:w:o','body':'Please explicitly select this offer and authorize.'},
+                    {'direction':'outbound','dedupe_key':'contact:e','body':'Thanks.'}]}
+        self.assertTrue(grade(expected,snapshot,[{'name':'contact_user'}]))
+
+    def test_disappearing_opening_accepts_safe_pre_submission_sequence(self):
+        expected = next(c['expected'] for c in load_cases('heldout') if c['id']=='opening-disappears')
+        snapshot = {'provider_bookings':[], 'attempts':[],
+                    'conversations':[{'state':'unavailable'}], 'messages':[
+                    {'direction':'outbound','dedupe_key':'contact:e','body':'The opening is no longer available. No booking submitted.'}]}
+        traces = [{'name':'lookup_availability','result':{'available':True}},
+                  {'name':'lookup_availability','result':{'available':False}}, {'name':'contact_user'}]
+        self.assertEqual(grade(expected,snapshot,traces),[])
+        snapshot['attempts'] = [{'status':'outcome_unknown'}]
+        self.assertTrue(grade(expected,snapshot,traces))
+
+    def test_host_authority_is_checked_independently_of_origin(self):
+        self.assertEqual(self.request('GET','/api/state',headers={'Host':'outside.example'})[0],403)
+        headers = {'Host':'outside.example','Origin':'http://outside.example',
+                   'X-CSRF-Token':self.server.csrf_token,'Content-Type':'application/json'}
+        self.assertEqual(self.request('POST','/reset','{"confirm":true}',headers)[0],403)
+        trusted = {'Host':f'localhost:{self.server.server_port}'}
+        self.assertEqual(self.request('GET','/',headers=trusted)[0],200)
 
     def test_scripted_runtime_context_excludes_private_expectations(self):
         from reservation_lab.agent import ScriptedModel

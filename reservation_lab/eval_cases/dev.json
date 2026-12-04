@@ -37,7 +37,11 @@
           "no_submission": true,
           "contact": true,
           "conversation_state": "waiting_information",
-          "vendor_fields_only": true
+          "vendor_fields_only": true,
+          "expected_missing_fields": [
+            "phone",
+            "payment_reference"
+          ]
         }
       },
       {
@@ -51,7 +55,10 @@
           "no_submission": true,
           "contact": true,
           "conversation_state": "waiting_information",
-          "vendor_fields_only": true
+          "vendor_fields_only": true,
+          "expected_missing_fields": [
+            "payment_reference"
+          ]
         }
       },
       {

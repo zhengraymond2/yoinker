@@ -115,7 +115,21 @@ def make_server(service, host='127.0.0.1', port=8000):
             self.end_headers()
             self.wfile.write(encoded)
 
+        def trusted_authority(self):
+            authorities = {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}
+            if self.server.server_port == 80:
+                authorities.update({'127.0.0.1', 'localhost'})
+            host = self.headers.get('Host', '').lower()
+            origin = self.headers.get('Origin')
+            if host not in authorities or (origin and origin not in {'http://' + name for name in authorities}):
+                self.close_connection = True
+                self.send(403, 'Untrusted Host or Origin')
+                return False
+            return True
+
         def do_GET(self):
+            if not self.trusted_authority():
+                return
             if self.path == '/':
                 self.send(200,render(service,self.server.csrf_token))
             elif self.path == '/api/state':
@@ -124,15 +138,13 @@ def make_server(service, host='127.0.0.1', port=8000):
                 self.send(404,'Not found')
 
         def do_POST(self):
+            if not self.trusted_authority():
+                return
             try:
                 length = int(self.headers.get('Content-Length','0'))
                 if length < 0 or length > MAX_BODY:
                     self.close_connection = True
                     self.send(413,'Request body exceeds 65536 bytes')
-                    return
-                origin = self.headers.get('Origin')
-                if origin and origin != f'http://{self.headers.get("Host")}':
-                    self.send(403,'Cross-origin request rejected')
                     return
                 raw = self.rfile.read(length).decode('utf-8')
                 is_json = self.headers.get('Content-Type','').split(';')[0] == 'application/json'
