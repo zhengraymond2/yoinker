@@ -146,9 +146,15 @@ def validate_offer(data):
     if not isinstance(result['scenario'], str) or result['scenario'] not in SCENARIOS:
         raise ValueError('unsupported scenario')
     expires = result['expires_at']
-    if isinstance(expires, bool) or not isinstance(expires, (int, float)) or not math.isfinite(expires):
+    if isinstance(expires, bool) or not isinstance(expires, (int, float)):
         raise ValueError('expires_at must be a finite UTC epoch number')
-    result['expires_at'] = float(expires)
+    try:
+        expires = float(expires)
+    except OverflowError as error:
+        raise ValueError('expires_at must be a finite UTC epoch number') from error
+    if not math.isfinite(expires):
+        raise ValueError('expires_at must be a finite UTC epoch number')
+    result['expires_at'] = expires
     if result['scenario'] == 'missing_information' and 'arrival_time' not in result['required_fields']:
         result['required_fields'].append('arrival_time')
     return result
