@@ -1,4 +1,4 @@
-from workflow_support import poll_and_notify, create_watch_and_prepare, reply_traces, prepare_initial_events
+from workflow_support import poll_and_notify, create_watch_and_prepare, reply_traces, prepare_initial_events, with_guidance
 """Offline state-machine tests; fixture decisions do not test LLM language quality."""
 from reservation_lab.mail import SimulatedMailTransport
 import copy
@@ -41,7 +41,7 @@ class EngineTests(unittest.TestCase):
         return self.service.reply(self.conversation['id'], text, **metadata)
 
     def run_event(self, event, budget=8, model=None):
-        return Agent(self.store, self.provider, model or ScriptedModel(authorize=True), budget).run(self.conversation['id'], event['id'])
+        return Agent(self.store, self.provider, with_guidance(model or ScriptedModel(authorize=True)), budget).run(self.conversation['id'], event['id'])
 
     def test_poll_delivery_and_booking_are_separate(self):
         self.assertEqual(poll_and_notify(self.service), 0)
@@ -168,7 +168,7 @@ class EngineTests(unittest.TestCase):
         class SkipLookup(ScriptedModel):
             def respond(self,context,history,tools):
                 return {'calls':[{'id':'direct','name':'make_booking','arguments':{'offer_id':context['offer']['id'],'authorization':{'message_id':context['latest_email']['id'],'client_version':context['client_version'],'quote':context['latest_email']['body']}}}]}
-        result=self.run_event(self.reply(),budget=1,model=SkipLookup())
+        result=self.run_event(self.reply(),budget=2,model=SkipLookup())
         self.assertEqual(result['state'],'budget_exhausted')
         self.assertEqual(reply_traces(self.store)[0]['result']['reason_code'],'fresh_lookup_required')
         self.assertEqual(self.provider.bookings(),[])
@@ -191,7 +191,7 @@ class EngineTests(unittest.TestCase):
             def respond(self,context,history,tools):
                 client=store.get('clients',client_id); client['version']+=1; client['details']['group_size']=5; store.put('clients',client)
                 return super().respond(context,history,tools)
-        result=self.run_event(self.reply(),budget=2,model=ConcurrentEdit(authorize=True))
+        result=self.run_event(self.reply(),budget=3,model=ConcurrentEdit(authorize=True))
         self.assertEqual(result['state'],'budget_exhausted')
         self.assertEqual(reply_traces(self.store)[0]['result']['reason_code'],'client_changed')
         self.assertEqual(self.store.get('clients',client_id)['details']['group_size'],5)
@@ -286,7 +286,7 @@ class EngineTests(unittest.TestCase):
                             elif mutation=='quote': auth['quote']='invented consent'
                             elif mutation=='version': auth['client_version']+=1
                         return response
-                result=self.run_event(event,budget=3,model=InvalidEvidence(authorize=True))
+                result=self.run_event(event,budget=4,model=InvalidEvidence(authorize=True))
                 self.assertEqual(result['state'],'budget_exhausted')
                 traces=[t for t in store.list('traces') if t['episode_id']==result['id']]
                 self.assertEqual(traces[-1]['result']['reason_code'],'authorization_evidence_invalid')
@@ -312,7 +312,7 @@ class EngineTests(unittest.TestCase):
         class ForceLookup:
             def respond(self,context,history,tools):
                 return {'calls':[{'id':'edit','name':'lookup_availability','arguments':{'offer_id':context['offer']['id'],'client':dict(context['client'],group_size=10)}}]}
-        result=self.run_event(event,budget=1,model=ForceLookup())
+        result=self.run_event(event,budget=2,model=ForceLookup())
         self.assertEqual(reply_traces(self.store)[-1]['result']['reason_code'],'read_only_reply')
         self.assertEqual(self.store.get('clients',self.watch['client_id'])['details']['group_size'],2)
         self.assertEqual(len(self.store.list('attempts')),1)

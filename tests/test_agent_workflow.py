@@ -47,7 +47,9 @@ class AgentWorkflowTests(unittest.TestCase):
     def test_model_can_finish_without_email(self):
         event=self.event()
         class Finish:
-            def respond(self,*args):return {'calls':[{'id':'done','name':'finish','arguments':{'outcome':'waiting_for_user','reason':'Wait for user.'}}]}
+            def respond(self,context,history,tools):
+                if 'finish' not in {t['name'] for t in tools}:return {'calls':[{'id':'guide','name':'open_prompt','arguments':{'name':'outcome'}}]}
+                return {'calls':[{'id':'done','name':'finish','arguments':{'outcome':'waiting_for_user','reason':'Wait for user.'}}]}
         result=Agent(self.store,self.service.provider,Finish()).run(self.conversation['id'],event['id'])
         self.assertEqual(result['state'],'waiting_for_user')
         self.assertEqual(self.store.list('messages'),[])
@@ -109,10 +111,12 @@ class AgentWorkflowTests(unittest.TestCase):
     def test_unsupported_model_confirmation_is_rejected_without_an_email(self):
         event=self.event()
         class Invented:
-            def respond(self,*args):return {'calls':[{'id':'madeup','name':'contact_user','arguments':{'message':'Confirmed!','outcome':'confirmed'}}]}
-        result=Agent(self.store,self.service.provider,Invented(),1).run(self.conversation['id'],event['id'])
+            def respond(self,context,history,tools):
+                if 'contact_user' not in {t['name'] for t in tools}:return {'calls':[{'id':'guide','name':'open_prompt','arguments':{'name':'outcome'}}]}
+                return {'calls':[{'id':'madeup','name':'contact_user','arguments':{'message':'Confirmed!','outcome':'confirmed'}}]}
+        result=Agent(self.store,self.service.provider,Invented(),2).run(self.conversation['id'],event['id'])
         self.assertEqual(result['state'],'budget_exhausted')
-        self.assertEqual(self.store.list('traces')[0]['result']['reason_code'],'outcome_not_supported')
+        self.assertEqual(self.store.list('traces')[-1]['result']['reason_code'],'outcome_not_supported')
         self.assertEqual(self.store.list('messages'),[])
 
     def test_booking_schema_explains_exact_evidence_and_fresh_client_version(self):
@@ -134,9 +138,12 @@ class AgentWorkflowTests(unittest.TestCase):
         seen=[]
         class RespondToFailure:
             def respond(self,context,history,tools):
-                results=[h for h in history if h.get('type')=='tool']
+                results=[h for h in history if h.get('type')=='tool' and h.get('name')!='open_prompt']
+                exposed={t['name'] for t in tools}
                 if not results:
+                    if 'lookup_availability' not in exposed:return {'calls':[{'id':'readguide','name':'open_prompt','arguments':{'name':'reservation'}}]}
                     return {'calls':[{'id':'read','name':'lookup_availability','arguments':{'offer_id':context['offer']['id'],'client':context['client']}}]}
+                if 'contact_user' not in exposed:return {'calls':[{'id':'outcomeguide','name':'open_prompt','arguments':{'name':'outcome'}}]}
                 seen.append(results[-1]['result'])
                 return {'calls':[{'id':'respond','name':'contact_user','arguments':{'message':'I could not check Cove just now. Please try again later.','outcome':'failed'}}]}
         result=Agent(self.store,self.service.provider,RespondToFailure()).run(self.conversation['id'],reply['id'])

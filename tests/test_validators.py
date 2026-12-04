@@ -1,4 +1,4 @@
-from workflow_support import poll_and_notify, create_watch_and_prepare, reply_traces, prepare_initial_events
+from workflow_support import poll_and_notify, create_watch_and_prepare, reply_traces, prepare_initial_events, with_guidance
 """Saved-profile validation and agent integration; no external services are used."""
 import copy
 import json
@@ -171,7 +171,7 @@ class ValidatorTests(unittest.TestCase):
                 seen.append(copy.deepcopy(context))
                 return {'calls':[{'id':'wrong-user','name':'validate_user_details',
                                   'arguments':{'user_id':'google_other'}}]}
-        Agent(self.store,self.provider,WrongUser(),tool_budget=1).run(conversation['id'],event['id'])
+        Agent(self.store,self.provider,with_guidance(WrongUser()),tool_budget=2).run(conversation['id'],event['id'])
         self.assertEqual(seen[0]['user_id'],self.user['id'])
         self.assertEqual(reply_traces(self.store)[0]['result']['reason_code'],'invalid_arguments')
         self.assertNotIn('pm_saved_private',json.dumps(seen))
