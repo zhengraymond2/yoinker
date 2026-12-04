@@ -141,9 +141,8 @@ def fresh_reply(body: str) -> str:
     for line in body.splitlines():
         stripped=line.strip()
         if (stripped.startswith('>') or stripped=='--' or stripped=='-- ' or
-            re.match(r'(?i)^on .+wrote\s*:',stripped) or
+            re.fullmatch(r'(?i)on .+wrote\s*:',stripped) or
             re.match(r'(?i)^[- ]*(original message|forwarded message)[- :]*$',stripped) or
-            re.match(r'(?i)^(from|sent|date|subject):\s',stripped) or
             stripped=='-- Reservation Lab reply instructions --'):
             break
         lines.append(line)
@@ -267,9 +266,9 @@ class SMTPIMAPTransport:
         return b''.join(item[1] for item in data if isinstance(item,tuple) and isinstance(item[1],bytes))
 
     @staticmethod
-    def _refs(message):
-        values=' '.join(str(message.get(name,'')) for name in ('In-Reply-To','References'))
-        return re.findall(r'<[^<>\s]{1,500}>',values)[-100:]
+    def _refs(message, field='References'):
+        values=' '.join(str(value) for value in message.get_all(field,[]))
+        return list(dict.fromkeys(re.findall(r'<[^<>\s]{1,500}>',values)))[-100:]
 
     def receive(self,cursor=None,known_message_ids=None):
         """Return incoming app replies and opaque ignored-UID metadata.
@@ -309,10 +308,11 @@ class SMTPIMAPTransport:
                 if len(raw)>MAX_HEADER_BYTES: records.append(record); continue
                 headers=BytesParser(policy=policy.default).parsebytes(raw)
                 refs=self._refs(headers)
+                parents=self._refs(headers,'In-Reply-To')
                 metadata=b' '.join(d[0] if isinstance(d,tuple) else d for d in data if isinstance(d,(tuple,bytes)))
                 size_match=re.search(rb'RFC822.SIZE\s+(\d+)',metadata)
                 if not size_match: break
-                if int(size_match[1])>MAX_EMAIL_BYTES or not known.intersection(refs): records.append(record); continue
+                if int(size_match[1])>MAX_EMAIL_BYTES or not known.intersection(refs+parents): records.append(record); continue
                 if headers.get('X-Reservation-Lab')=='outbound' or str(headers.get('Auto-Submitted','no')).lower()!='no':
                     records.append(record); continue
                 message_id=str(headers.get('Message-ID',''))
@@ -332,7 +332,8 @@ class SMTPIMAPTransport:
                     message_id=_header(message_id,'Message-ID',512)
                     if not re.fullmatch(r'<[^<>\s]+>',message_id): raise ValueError('Missing Message-ID')
                 except (ValueError,UnicodeError,LookupError): records.append(record); continue
-                record.update(ignored=False,message_id=message_id,references=refs,sender=sender,body=body)
+                record.update(ignored=False,message_id=message_id,references=self._refs(incoming),
+                    in_reply_to=self._refs(incoming,'In-Reply-To'),sender=sender,body=body)
                 records.append(record)
             return records
         except Exception:

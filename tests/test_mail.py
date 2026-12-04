@@ -79,7 +79,7 @@ class MailTests(unittest.TestCase):
         self.service.deliver(self.message['id'])
         message=self.store.get('messages',self.message['id'])
         data={'source_id':'1:23','uid_validity':'1','uid':23,'message_id':'<reply@example.test>',
-              'references':[message['email_message_id']],'sender':'rwen6228@gmail.com',
+              'references':[message['email_message_id']],'in_reply_to':[message['email_message_id']],'sender':'rwen6228@gmail.com',
               'body':'AUTHORIZE '+self.offer['id']+'\nDETAILS {"phone":"+1 555 010 0123"}\nPlease reserve.'}
         data.update(updates); return data
 
@@ -99,7 +99,7 @@ class MailTests(unittest.TestCase):
         self.transport.incoming=[dict(original,sender='attacker@example.test')]
         self.assertEqual(self.service.receive_emails(),0)
         self.assertFalse(self.store.events())
-        self.transport.incoming=[dict(original,source_id='1:24',uid=24,references=['<unrelated>'])]
+        self.transport.incoming=[dict(original,source_id='1:24',uid=24,references=['<unrelated>'],in_reply_to=['<unrelated>'])]
         self.assertEqual(self.service.receive_emails(),0)
         self.transport.incoming=[dict(original,source_id='1:25',uid=25)]
         self.assertEqual(self.service.receive_emails(),1)
@@ -359,6 +359,52 @@ class MailTests(unittest.TestCase):
         body=self.transport.sent[-1]['body']
         for internal in ('OPENAI_API_KEY','model','episode','tool','trace','simulated'): self.assertNotIn(internal,body)
 
+    def test_fresh_customer_labels_and_conditions_are_not_trimmed_into_consent(self):
+        for label in ('Date','Subject','From','Sent'):
+            body='Yes, book this reservation.\n'+label+': only if you change it to July 12.'
+            with self.subTest(label=label):
+                parsed=parse_reply(body,self.offer['id'])
+                self.assertFalse(parsed['authorize'])
+                self.assertIn('only if',parsed['text'])
+        self.assertFalse(parse_reply('Yes, book this reservation.\nOn Friday, the host wrote: only if the dates change.',self.offer['id'])['authorize'])
+
+    def test_merged_reference_thread_cannot_authorize_a_different_reservation(self):
+        incoming=self.incoming(body='Yes, book this reservation.')
+        other=self.service.create_watch({'location':'Forest','start_date':'2035-07-01','end_date':'2035-07-03',
+            'group_size':2,'client':{'email':'rwen6228@gmail.com'}})
+        self.service.provider.expose({'location':'Forest','start_date':'2035-07-01','end_date':'2035-07-03'})
+        self.service.poll()
+        other_conversation=next(c for c in self.store.list('conversations') if c['watch_id']==other['id'])
+        other_message=next(m for m in self.store.list('messages') if m['conversation_id']==other_conversation['id'])
+        self.service.deliver(other_message['id'])
+        other_message=self.store.get('messages',other_message['id'])
+        incoming['references'].append(other_message['email_message_id'])
+        self.transport.incoming=[incoming]
+        self.assertEqual(self.service.receive_emails(),1)
+        self.assertEqual(self.store.events()[0]['payload']['conversation_id'],self.conversation['id'])
+        self.assertIsNone(self.store.get('conversations',self.conversation['id'])['authorization'])
+        self.assertIsNone(self.store.get('conversations',other_conversation['id'])['authorization'])
+
+    def test_direct_parent_version_cannot_be_bypassed_by_newer_reference(self):
+        incoming=self.incoming(body='Yes, book this reservation.')
+        client=self.store.get('clients',self.watch['client_id'])
+        client['version']+=1; client['details']['group_size']=3; self.store.put('clients',client)
+        with self.store.transaction() as conn:
+            current=self.service._queue_message(conn,self.conversation['id'],'Please confirm the revised details.','revised-client')
+        self.service.deliver(current['id'])
+        current=self.store.get('messages',current['id'])
+        incoming['references'].append(current['email_message_id'])
+        self.transport.incoming=[incoming]
+        self.assertEqual(self.service.receive_emails(),1)
+        self.assertIsNone(self.store.get('conversations',self.conversation['id'])['authorization'])
+
+    def test_friendly_consent_requires_a_unique_direct_parent(self):
+        incoming=self.incoming(body='Yes, book this reservation.')
+        incoming.pop('in_reply_to')
+        self.transport.incoming=[incoming]
+        self.assertEqual(self.service.receive_emails(),1)
+        self.assertIsNone(self.store.get('conversations',self.conversation['id'])['authorization'])
+
 
 if __name__=='__main__': unittest.main()
 
@@ -409,6 +455,7 @@ class NetworkBoundaryTests(unittest.TestCase):
         from email.message import EmailMessage
         incoming=EmailMessage(); incoming['From']='rwen6228@gmail.com'; incoming['To']='yoinker.reservations@gmail.com'
         incoming['Message-ID']='<reply@gmail.com>'; incoming['In-Reply-To']='<out@reservation-lab.local>'
+        incoming['References']='<older@reservation-lab.local>'
         incoming.set_content('AUTHORIZE offer-id\nPlease book.')
         raw=incoming.as_bytes()
         unrelated=b'From: other@example.test\r\nMessage-ID: <unrelated>\r\n\r\n'
@@ -434,6 +481,8 @@ class NetworkBoundaryTests(unittest.TestCase):
             self.assertEqual(related['body'].strip(),'AUTHORIZE offer-id\nPlease book.')
             self.assertEqual(related['source_id'],'42:2')
             self.assertEqual(related['sender'],'rwen6228@gmail.com')
+            self.assertEqual(related['in_reply_to'],['<out@reservation-lab.local>'])
+            self.assertEqual(related['references'],['<older@reservation-lab.local>'])
             full=[c for c in imap.uid.call_args_list if c.args[0]=='fetch' and c.args[-1]=='(BODY.PEEK[]<0.262145>)']
             self.assertEqual(len(full),1)
             self.assertTrue(imap.select.call_args.kwargs['readonly'])

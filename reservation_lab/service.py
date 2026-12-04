@@ -295,10 +295,27 @@ class Service:
                        for r in self.store.list('mail_receipts',conn)):
                     self.store.put('mail_receipts',receipt,conn); continue
                 references=incoming.get('references',[])
-                outbound=next((m for m in reversed(self.store.list('messages',conn))
-                    if m.get('direction')=='outbound' and m.get('email_message_id') in references
-                    and m.get('transport')=='real' and m.get('status') in {'sent','sending','delivery_unknown'}),None)
-                if not outbound or not message_id:
+                parents=incoming.get('in_reply_to',[])
+                if isinstance(parents,str): parents=[parents]
+                if not isinstance(references,list) or not isinstance(parents,list):
+                    self.store.put('mail_receipts',receipt,conn); continue
+                parents=list(dict.fromkeys(parent for parent in parents if isinstance(parent,str)))
+                eligible=[m for m in self.store.list('messages',conn) if m.get('direction')=='outbound'
+                          and m.get('transport')=='real' and m.get('status') in {'sent','sending','delivery_unknown'}]
+                candidates=[m for m in eligible if m.get('email_message_id') in references+parents]
+                conflicting_references=len({m['conversation_id'] for m in candidates})>1
+                direct=[m for m in eligible if m.get('email_message_id') in parents]
+                clear_parent=len(parents)==1 and len(direct)==1
+                if len(parents)>1:
+                    self.store.put('mail_receipts',receipt,conn); continue
+                if clear_parent:
+                    outbound=direct[0]
+                else:
+                    fallback=[m for m in eligible if m.get('email_message_id') in references]
+                    if len({m['conversation_id'] for m in fallback})!=1:
+                        self.store.put('mail_receipts',receipt,conn); continue
+                    outbound=fallback[-1]
+                if not message_id:
                     self.store.put('mail_receipts',receipt,conn); continue
                 conversation=self.store.get('conversations',outbound['conversation_id'],conn)
                 if self.store.get('watches',conversation['watch_id'],conn)['state']=='deleted':
@@ -337,7 +354,7 @@ class Service:
                     self.store.put('messages',outbound,conn)
                     self.store.log('email_sent','Email delivery confirmed by recipient reply',
                         {'message_id':outbound['id'],'conversation_id':conversation['id']},conn,key='email-sent:'+outbound['id'])
-                if parsed.get('authorization_source')=='friendly' and outbound.get('client_version')!=client['version']:
+                if parsed.get('authorization_source')=='friendly' and (not clear_parent or conflicting_references or outbound.get('client_version')!=client['version']):
                     parsed['authorize']=False
                 event=self.reply(conversation['id'],parsed['text'],parsed['client_updates'],
                                  parsed['authorize'],conversation['offer_id'] if parsed['authorize'] else None,conn=conn)
