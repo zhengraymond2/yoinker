@@ -3,6 +3,7 @@ import importlib
 import io
 import json
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -82,6 +83,65 @@ class OpenRouterTests(unittest.TestCase):
             factory.return_value.open.return_value=self.response(message)
             result=module.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
         self.assertIsNone(result['calls'][0]['arguments'])
+
+    def test_nonfinite_tool_arguments_are_safe_invalid_calls(self):
+        module=self.adapter()
+        for literal in ('NaN','Infinity','-Infinity','1e999'):
+            arguments='{"client":{"nested":[{"value":'+literal+'}]}}'
+            message={'role':'assistant','content':None,'tool_calls':[{'id':'nonfinite','type':'function',
+                     'function':{'name':'lookup_availability','arguments':arguments}}]}
+            with self.subTest(literal=literal),patch.dict(os.environ,{'OPENROUTER_API_KEY':'secret-token'},clear=True),patch.object(module,'build_opener') as factory:
+                factory.return_value.open.return_value=self.response(message)
+                result=module.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
+                self.assertIsNone(result['calls'][0]['arguments'])
+                json.dumps(result,allow_nan=False)
+                self.assertEqual(factory.return_value.open.call_count,1)
+
+    def test_overflow_in_usage_or_reasoning_is_a_static_response_error(self):
+        module=self.adapter()
+        messages=[{'role':'assistant','content':'secret-token'},
+                  {'role':'assistant','content':'secret-token',
+                   'reasoning_details':[{'type':'reasoning.summary','score':'OVERFLOW'}]}]
+        payloads=[{'choices':[{'message':messages[0]}],'usage':{'total_tokens':'OVERFLOW'}},
+                  {'choices':[{'message':messages[1]}]},
+                  {'choices':[{'message':messages[0]}],'extra':{'deep':[{'number':'OVERFLOW'}]}}]
+        for payload in payloads:
+            raw=json.dumps(payload).replace('"OVERFLOW"','1e999').encode()
+            with self.subTest(payload=payload),patch.dict(os.environ,{'OPENROUTER_API_KEY':'secret-token'},clear=True),patch.object(module,'build_opener') as factory:
+                factory.return_value.open.return_value=io.BytesIO(raw)
+                with self.assertRaisesRegex(RuntimeError,'invalid model response') as caught:
+                    module.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
+                self.assertNotIn('secret-token',str(caught.exception))
+                self.assertEqual(factory.return_value.open.call_count,1)
+
+    def test_nonfinite_call_consumes_budget_without_repeating_model_request(self):
+        from reservation_lab.agent import Agent
+        from reservation_lab.mail import SimulatedMailTransport
+        from reservation_lab.service import Service
+        from reservation_lab.storage import Store
+        module=self.adapter()
+        with tempfile.TemporaryDirectory() as directory:
+            store=Store(directory+'/episode.sqlite')
+            service=Service(store,mail_transport=SimulatedMailTransport())
+            dates={'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03'}
+            service.create_watch(dict(dates,group_size=2,client={'name':'Ada','email':'ada@example.test','payment_reference':'test_ok'}))
+            offer=service.provider.expose(dates)
+            service.poll()
+            conversation=store.list('conversations')[0]
+            service.deliver(store.list('messages')[0]['id'])
+            event=service.reply(conversation['id'],'Please book.',authorize=True,offer_id=offer['id'])
+            message={'role':'assistant','content':None,'tool_calls':[{'id':'bad','type':'function',
+                'function':{'name':'lookup_availability','arguments':'{"client":{"group_size":1e999}}'}}]}
+            with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
+                factory.return_value.open.return_value=self.response(message)
+                agent=Agent(store,service.provider,module.OpenRouterModel(),tool_budget=1)
+                episode=agent.run(conversation['id'],event['id'])
+                self.assertEqual(episode['state'],'budget_exhausted')
+                self.assertEqual(episode['tool_calls'],1)
+                self.assertEqual(store.list('traces')[0]['result']['reason_code'],'invalid_arguments')
+                self.assertEqual(store.list('attempts'),[])
+                self.assertEqual(agent.run(conversation['id'],event['id'])['state'],'budget_exhausted')
+                self.assertEqual(factory.return_value.open.call_count,1)
 
     def test_http_and_network_errors_never_expose_token_or_provider_body(self):
         module=self.adapter()

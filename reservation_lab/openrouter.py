@@ -26,6 +26,14 @@ def _reject_nonfinite(value):
     raise ValueError('Non-finite JSON value')
 
 
+def _finite_json_loads(raw):
+    value = json.loads(raw, parse_constant=_reject_nonfinite)
+    # Numeric exponents such as 1e999 become infinity without parse_constant
+    # being called. Validate the entire decoded tree before it can be persisted.
+    json.dumps(value, allow_nan=False)
+    return value
+
+
 class _NoRedirect(HTTPRedirectHandler):
     # An API redirect must not forward the bearer credential to another origin.
     def redirect_request(self, request, response, code, message, headers, new_url):
@@ -102,7 +110,7 @@ class OpenRouterModel:
         if len(raw) > MAX_RESPONSE_BYTES:
             raise RuntimeError('OpenRouter response exceeded the 2 MiB limit')
         try:
-            data = json.loads(raw, parse_constant=_reject_nonfinite)
+            data = _finite_json_loads(raw)
             if not isinstance(data, dict) or data.get('error'):
                 raise ValueError('Provider error')
             message = data['choices'][0]['message']
@@ -117,7 +125,7 @@ class OpenRouterModel:
                 if call.get('type') != 'function' or not isinstance(call['id'], str) or not call['id'] or not isinstance(function['name'], str):
                     raise ValueError('Invalid function call')
                 try:
-                    arguments = json.loads(function['arguments'])
+                    arguments = _finite_json_loads(function['arguments'])
                 except (ValueError, TypeError):
                     arguments = None
                 calls.append({'id': call['id'], 'name': function['name'], 'arguments': arguments})
