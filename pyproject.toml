@@ -12,8 +12,9 @@ dependencies = ["google-auth[requests]>=2.40,<3", "stripe>=14,<15"]
 [project.scripts]
 reservation-lab = "reservation_lab.__main__:main"
 
-[tool.setuptools]
-packages = ["reservation_lab"]
+[tool.setuptools.packages.find]
+include = ["reservation_lab*"]
+namespaces = false
 
 [tool.setuptools.package-data]
-reservation_lab = ["eval_cases/*.json", "static/*.js", "prompts/*.md", "prompts/tools/*.md"]
+reservation_lab = ["eval_cases/*.json", "static/*.js", "static/*.css", "prompts/*.md", "prompts/tools/*.md"]

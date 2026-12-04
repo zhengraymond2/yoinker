@@ -5,9 +5,9 @@ from pathlib import Path
 
 from reservation_lab.agent import Agent, TOOL_SCHEMAS
 from reservation_lab.scripted import ScriptedModel
-from reservation_lab.mail import SimulatedMailTransport
+from reservation_lab.clients.mail import SimulatedMailTransport
 from reservation_lab.service import Service
-from reservation_lab.storage import Store
+from reservation_lab.db.storage import Store
 
 
 class AgentWorkflowTests(unittest.TestCase):

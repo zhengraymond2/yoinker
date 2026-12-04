@@ -1,7 +1,6 @@
 """Command-line entry point; run ``python -m reservation_lab --help``."""
 import argparse
 from datetime import date, timedelta
-import json
 import sys
 
 
@@ -28,7 +27,8 @@ def main(argv=None):
     evaluate.add_argument('--scripted',action='store_true')
     args = parser.parse_args(argv)
     try:
-        from .mail import MailSettings, SMTPIMAPTransport, SimulatedMailTransport, load_dotenv
+        from .clients.mail import MailSettings, SMTPIMAPTransport, SimulatedMailTransport
+        from .runtime.config import load_dotenv
         load_dotenv()
         if args.command == 'mail-check':
             settings=MailSettings.from_env()
@@ -49,7 +49,7 @@ def main(argv=None):
             if report.get('reason'):
                 print(report['reason'])
             return 1 if report['status']=='failed' else 0
-        from .storage import Store
+        from .db.storage import Store
         from .service import Service
         store = Store(args.db)
         transport=SimulatedMailTransport() if getattr(args,'simulated_email',False) else SMTPIMAPTransport(MailSettings.from_env())
@@ -71,7 +71,7 @@ def main(argv=None):
             service.reset()
             print(f'Reset {args.db}; all simulated state cleared.')
         elif args.command == 'web':
-            from .web import make_server
+            from .web.server import make_server
             server = make_server(service,port=args.port)
             print(f'Reservation Lab: http://127.0.0.1:{server.server_port}/home',flush=True)
             try:
@@ -79,8 +79,8 @@ def main(argv=None):
             finally:
                 server.server_close()
         elif args.command == 'worker':
-            from .openrouter import configured_model
-            from .worker import Worker
+            from .clients.openrouter import configured_model
+            from .runtime.worker import Worker
             if not 1 <= args.tool_budget <= 100:
                 raise ValueError('--tool-budget must be from 1 through 100')
             if not 0.05 <= args.poll_interval <= 60:

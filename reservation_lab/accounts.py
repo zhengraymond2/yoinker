@@ -123,16 +123,25 @@ class Accounts:
             self.store.put('accounts', current, conn)
         return current
 
-    def import_google(self, user, access_token):
+    def import_google(self, user, access_token, fields=None):
+        field_names = {'phone':'phoneNumbers', 'address':'addresses'}
+        fields = list(field_names) if fields is None else fields
+        if (not isinstance(fields, list) or not fields or len(fields) > 2
+                or any(not isinstance(field, str) or field not in field_names for field in fields)
+                or len(set(fields)) != len(fields)):
+            raise ValueError('Choose phone and/or address to import.')
         token = clean_text(access_token, 'access_token', 8000)
         if not token:
             raise ValueError('Google permission is required.')
         identity = google_json('https://openidconnect.googleapis.com/v1/userinfo', token)
         if identity.get('sub') != user['google_sub']:
             raise ValueError('Choose the Google account you used to sign in.')
-        person = google_json('https://people.googleapis.com/v1/people/me?personFields=phoneNumbers,addresses', token)
+        person_fields = ','.join(field_names[field] for field in fields)
+        person = google_json('https://people.googleapis.com/v1/people/me?personFields=' + person_fields, token)
         changes = {}
         for source, target, field in [('phoneNumbers','phone','value'), ('addresses','address','formattedValue')]:
+            if target not in fields:
+                continue
             items = person.get(source, [])
             primary = next((item for item in items if item.get('metadata', {}).get('primary')), items[0] if items else {})
             value = primary.get(field)

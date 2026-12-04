@@ -9,8 +9,8 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from reservation_lab.service import Service
-from reservation_lab.storage import Store
-from reservation_lab.web import make_server
+from reservation_lab.db.storage import Store
+from reservation_lab.web.server import make_server
 
 
 CLAIMS = {'sub':'google-ada', 'name':'Ada Lovelace', 'email':'ada@example.test', 'email_verified':True}
@@ -167,6 +167,14 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(self.request('POST','/profile',change)[0],400)
         self.assertEqual(self.request('POST','/profile',{'name':'Changed'},csrf=False)[0],403)
 
+    def test_google_email_is_displayed_without_an_editable_form_control(self):
+        self.login()
+        body = self.request('GET','/profile')[1]
+        self.assertIn('id="google-email"',body)
+        self.assertNotIn('name="email"',body)
+        self.assertIn('Managed by your Google account',body)
+        self.assertIn('id="google-contact-status"',body)
+
     def test_home_is_scoped_to_account_and_logout_invalidates_session(self):
         self.login()
         self.request('POST','/watches',WATCH)
@@ -220,6 +228,19 @@ class AccountTests(unittest.TestCase):
         profile = self.request('GET','/profile')[1]
         self.assertIn('Saved address',profile)
         self.assertIn('+15551234567',profile)
+
+    def test_google_contacts_request_only_the_granted_fields(self):
+        self.login()
+        with patch('reservation_lab.accounts.google_json',side_effect=[{'sub':CLAIMS['sub']},
+            {'phoneNumbers':[{'value':'+15551234567'}]}]) as google:
+            result = self.request('POST','/profile/google',{'access_token':'short-lived','fields':['phone']})
+        self.assertEqual(result[0],200)
+        self.assertEqual(json.loads(result[1])['details'],{'phone':'+15551234567'})
+        self.assertIn('personFields=phoneNumbers',google.call_args.args[0])
+        self.assertNotIn('addresses',google.call_args.args[0])
+        for fields in ([],['email'],['phone','phone'],'phone'):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.request('POST','/profile/google',{'access_token':'short-lived','fields':fields})[0],400)
 
     def test_payment_setup_requires_login_consent_and_configuration(self):
         self.assertEqual(self.request('POST','/profile/payment/setup',{'consent':True})[0],401)

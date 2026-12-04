@@ -9,7 +9,7 @@ import time
 
 from .domain import clean_text, validate_client
 from .service import Service, new_id, PROCESSING_OUTCOMES
-from .prompting import DIRECTIVE, PROMPT_VERSION, open_stage
+from .prompting import PROMPT_VERSION, open_stage
 
 
 CLIENT_PROPERTIES = {
@@ -343,7 +343,7 @@ class Agent:
             if not isinstance(arguments['client'],dict):
                 raise ValueError('client must be an object')
             incoming = {k:v for k,v in arguments['client'].items() if v is not None}
-            incoming = validate_client(incoming, partial=True)
+            incoming = validate_client(incoming)
             if context['read_only'] and dict(context['client'],**incoming)!=context['client']:
                 return {'status':'failed','reason_code':'read_only_reply','detail':'Booking state is read-only; do not change client details.'}, None
             with self.store.transaction() as conn:
