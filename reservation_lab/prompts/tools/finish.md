@@ -13,7 +13,7 @@ Confirmation, uncertainty and another-offer outcomes must be consistent with act
 
 ## Outputs
 
-A structured terminal result indicating the recorded outcome/reason and conversation. The episode ends atomically with its tool evidence. No message is queued, sent or implied. The recorded outcome is separate from the watch's provider booking ledger. The call consumes the normal durable budget, including invalid requests.
+Returns `status: "finished"`, `reason_code: "model_finished"` and your `outcome`. Your reason is saved as the episode's `outcome_reason`; it is not echoed in the tool result. The bound episode identifies the conversation. The episode ends atomically with its tool evidence. No message is queued, sent or implied. The recorded outcome is separate from the watch's provider booking ledger. The call consumes the normal durable budget, including invalid requests.
 
 ## Few-shot examples
 
