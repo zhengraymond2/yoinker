@@ -21,3 +21,9 @@ The user requested a simpler real-app home at `/home`, a daemon activity page at
 - Agent UI: web.py, README.md, .env.example, tests/test_experience.py. Routes, usability, log view and input docs/config. Update test Service construction with explicit simulated mail; coordinate mail settings exact names before documenting.
 
 Each agent uses its own worktree/branch, writes failing tests for changed behavior, runs final checks and commits. Coordinator reviews/merges sequentially, resolves coupling, tests all software/evals and restarts local app. Live SMTP/IMAP verification requires user-supplied local configuration; keep question pending while implementation proceeds.
+
+## User steering: consolidated admin controls
+
+Canonical `/admin/watches` contains opening creation/list/removal and watch list/deletion, with accessible trash buttons in each row. Move provider controls out of `/log`; home remains registration/status and log remains readable activity. POST `/watches/delete` accepts watch_id, requires CSRF, calls Service.delete_watch, redirects `/admin/watches`. Opening POSTs redirect there too.
+
+Deletion marks a watch deleted and hides it from active UI lists. Preserve booking attempts/provider truth, conversations and traces. Atomically cancel queued outgoing messages and log watch_deleted. Repeated deletion is harmless. Worker/agent must not poll, send queued mail or submit new bookings for deleted watches, including a deletion during a model call. Incoming mail referencing a deleted watch is safely ignored/deduped. In-flight SMTP/provider effects cannot be undone; retain their truthful outcomes. No direct physical cascade removes audit history.
