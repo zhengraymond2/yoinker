@@ -1,12 +1,10 @@
-"""Bounded three-tool agent, an optional real Responses adapter, and offline stub.
+"""Bounded three-tool agent and an explicit offline software-test driver.
 
 The model proposes actions. This module, not the model, enforces ownership,
 current-client validation, explicit authorization, budgets and durable submissions.
 """
 from __future__ import annotations
 
-import json
-import os
 import time
 
 from .domain import clean_text, validate_client
@@ -28,7 +26,7 @@ TOOL_SCHEMAS = [
     {'type':'function', 'name':'contact_user', 'description':'Queue a customer email in this conversation and end this episode. Ask for vendor-returned missing fields or explain a stopping outcome.', 'strict':True,
      'parameters':{'type':'object','properties':{'message':{'type':'string'}},'required':['message'],'additionalProperties':False}},
     {'type':'function', 'name':'make_booking', 'description':'Submit the selected authorized reservation. Application revalidates current details. Never repeat an uncertain submission.', 'strict':True,
-     'parameters':{'type':'object','properties':{'offer_id':{'type':'string'}},'required':['offer_id'],'additionalProperties':False}},
+     'parameters':{'type':'object','properties':{'offer_id':{'type':'string'},'authorization':{'type':'object','properties':{'message_id':{'type':'string'},'client_version':{'type':'integer','minimum':1},'quote':{'type':'string'}},'required':['message_id','client_version','quote'],'additionalProperties':False}},'required':['offer_id','authorization'],'additionalProperties':False}},
 ]
 
 
@@ -36,12 +34,22 @@ class ScriptedModel:
     """Deterministic offline software-test driver; never evidence of LLM quality."""
     configuration = {'kind':'scripted_offline','model':'scripted','prompt_version':PROMPT_VERSION}
 
+    def __init__(self, *, authorize=False, client_updates=None):
+        """Inject a fixture decision; this driver never interprets email language.
+
+        ``authorize`` is a software fixture boolean, not runtime consent state.
+        ``client_updates`` supplies simulated model extraction for this episode.
+        Neither value is included in real-model context or evaluation prompts.
+        """
+        self.authorize=authorize
+        self.client_updates=client_updates or {}
+
     def respond(self, context: dict, history: list[dict], tools: list[dict]) -> dict:
-        """Choose a deterministic call from public runtime state, not scenario names."""
+        """Execute an explicit test decision against public provider results."""
         results = [entry for entry in history if entry.get('type') == 'tool']
         last = results[-1] if results else None
         if last is None:
-            call = ('lookup_availability', {'offer_id':context['offer']['id'],'client':context['client']})
+            call = ('lookup_availability', {'offer_id':context['offer']['id'],'client':dict(context['client'],**self.client_updates)})
         elif last['name'] == 'lookup_availability':
             result = last['result']
             if not result.get('available'):
@@ -50,59 +58,13 @@ class ScriptedModel:
                 call = ('contact_user', {'message':'The current group or vehicle is incompatible with this opening. No booking was submitted.'})
             elif result.get('missing_fields'):
                 call = ('contact_user', {'message':'Please provide your '+', '.join(field.replace('_',' ') for field in result['missing_fields'])+'.'})
-            elif not context['authorized']:
-                call = ('contact_user', {'message':'Please confirm by replying: Yes, book this reservation.'})
+            elif not self.authorize:
+                call = ('contact_user', {'message':'Please confirm whether you would like me to book this reservation with your current details.'})
             else:
-                call = ('make_booking', {'offer_id':context['offer']['id']})
+                call = ('make_booking', {'offer_id':context['offer']['id'],'authorization':{'message_id':context['latest_email']['id'],'client_version':context['client_version'],'quote':context['latest_email']['body']}})
         else:
             call = ('contact_user', {'message':'I have stopped. Please review the booking status before taking another action.'})
         return {'calls':[{'id':new_id(),'name':call[0],'arguments':call[1]}], 'text':'', 'usage':None}
-
-
-class OpenAIModel:
-    """Real tool-calling adapter using OpenAI Responses (optional ``openai`` SDK).
-
-    ``model`` is an API model identifier, default OPENAI_MODEL or gpt-4.1-mini.
-    OPENAI_API_KEY must be configured. Requests time out after 45 seconds and
-    SDK automatic retries are disabled. Full response output, including reasoning
-    items, is replayed with tool results on each subsequent request.
-    """
-
-    def __init__(self, model=None):
-        if not os.environ.get('OPENAI_API_KEY'):
-            raise ValueError('OPENAI_API_KEY is required for real model runs')
-        try:
-            from openai import OpenAI
-        except ImportError as exc:
-            raise RuntimeError('Install optional dependency: pip install -e ".[model]"') from exc
-        self.model = model or os.environ.get('OPENAI_MODEL', 'gpt-4.1-mini')
-        self.client = OpenAI(timeout=45, max_retries=0)
-        self.configuration = {'kind':'real_model','model':self.model,'prompt_version':PROMPT_VERSION,
-                              'temperature':None,'parallel_tool_calls':False,'store':False}
-
-    def respond(self, context: dict, history: list[dict], tools: list[dict]) -> dict:
-        """Return function calls from a real request; preserve raw continuation items."""
-        items = [{'role':'user','content':json.dumps(context, sort_keys=True)}]
-        for entry in history:
-            if entry['type'] == 'model':
-                items.extend(entry.get('output', []))
-            elif entry['type'] == 'tool':
-                items.append({'type':'function_call_output','call_id':entry['call_id'],
-                              'output':json.dumps(entry['result'], sort_keys=True)})
-        response = self.client.responses.create(model=self.model, instructions=DIRECTIVE,
-            input=items, tools=tools, parallel_tool_calls=False, store=False, max_output_tokens=1800)
-        output = [item.model_dump(mode='json', exclude_none=True) for item in response.output]
-        calls = []
-        for item in output:
-            if item.get('type') == 'function_call':
-                try:
-                    arguments = json.loads(item['arguments'])
-                except (ValueError, TypeError):
-                    arguments = None
-                calls.append({'id':item['call_id'],'name':item['name'],'arguments':arguments})
-        usage = response.usage.model_dump(mode='json') if response.usage else None
-        return {'calls':calls,'text':getattr(response,'output_text',''),'output':output,
-                'usage':usage,'response_id':response.id}
 
 
 class Agent:
@@ -123,17 +85,19 @@ class Agent:
         client = self.store.get('clients', conversation['client_id'])
         offer = self.store.get('offers', conversation['offer_id'])
         watch = self.store.get('watches', conversation['watch_id'])
-        public_watch = {key:watch[key] for key in ('location','start_date','end_date','preferences') if key in watch}
-        authorization = conversation.get('authorization')
-        authorized = bool(authorization and authorization['offer_id'] == conversation['offer_id']
-                          and authorization['client_version'] == client['version'])
+        public_watch = {key:watch[key] for key in ('location','start_date','end_date','group_size',
+                        'vehicle_type','vehicle_length','preferences') if key in watch}
+        messages=[{key:m[key] for key in ('id','direction','body','status','sender','created_at',
+                    'email_message_id','in_reply_to','references','booking_eligible','read_only') if key in m}
+                  for m in self.store.list('messages') if m['conversation_id']==conversation['id']]
+        latest=next((m for m in messages if m['id']==conversation.get('latest_inbound_id')),None)
         return {'episode_id':episode['id'],'offer':offer,'watch':public_watch,'client':client['details'],
-                'client_version':client['version'],'authorized':authorized,
-                'conversation_state':conversation['state'],
+                'client_version':client['version'],'conversation_state':conversation['state'],
                 'inbound_revision':conversation.get('inbound_revision',0),
-                'messages':[{'direction':m['direction'],'body':m['body'],'status':m['status']}
-                            for m in self.store.list('messages') if m['conversation_id']==conversation['id']
-                            and not (m['direction']=='inbound' and m.get('read_only'))]}
+                'latest_email':latest,'messages':messages,
+                'read_only':bool(latest and latest.get('read_only')) or watch['state'] in {'confirmed','outcome_unknown','booking'},
+                'watch_state':watch['state'],
+                'booking_attempts':[a for a in self.store.list('attempts') if a.get('watch_id')==watch['id'] or a['conversation_id']==conversation['id']]}
 
     def _save(self, episode):
         episode['updated_at'] = self.store.clock()
@@ -145,6 +109,13 @@ class Agent:
             watch = self.store.get('watches', conversation['watch_id'], conn)
             if watch['state'] == 'deleted':
                 state, message, preserve_conversation = 'watch_deleted', None, False
+            if watch['state'] in {'confirmed','outcome_unknown','booking'} and state in {
+                    'model_error','model_unconfigured','stopped','budget_exhausted','failed'}:
+                preserve_conversation=True
+                known=('This reservation is already confirmed. No additional booking has been made.'
+                       if watch['state']=='confirmed' else
+                       'The existing reservation outcome is uncertain. A reservation may exist; no new submission will be made.')
+                message='I could not process your follow-up right now. '+known
             if not preserve_conversation:
                 conversation['state'] = state
                 if episode.get('related_booking'):
@@ -205,22 +176,6 @@ class Agent:
                 self.store.put('episodes', episode, conn)
         if self.store.get('watches', conversation['watch_id'])['state'] == 'deleted':
             return self._stop(episode, 'watch_deleted')
-        # A recovered unknown attempt may already exist at the provider.
-        uncertain = next((a for a in attempts if a['status'] in {'submitted','outcome_unknown'}), None)
-        confirmed = next((a for a in attempts if a['status']=='confirmed'), None)
-        if uncertain:
-            return self._existing_attempt_stop(episode, conversation, uncertain)
-        if confirmed:
-            return self._existing_attempt_stop(episode, conversation, confirmed)
-        if event['payload'].get('read_only'):
-            episode['stop_reason'] = 'read_only_reply'
-            prior = attempts[-1] if attempts else None
-            if prior:
-                episode['related_booking'] = self._attempt_reference(prior)
-                message = self._outcome_message(dict(prior.get('result',{}),status=prior['status']))
-            else:
-                message = 'Your message was received. No additional booking has been made.'
-            return self._stop(episode, 'read_only_followup', message, preserve_conversation=True)
         if recovered:
             completed = {e.get('call_id') for e in episode['history'] if e.get('type') == 'tool'}
             pending = [c for e in episode['history'] if e.get('type') == 'model'
@@ -303,19 +258,6 @@ class Agent:
             reference['booking_id'] = attempt['result']['booking_id']
         return reference
 
-    def _existing_attempt_stop(self, episode, conversation, attempt):
-        episode['related_booking'] = self._attempt_reference(attempt)
-        if attempt['offer_id'] != conversation['offer_id']:
-            episode['stop_reason'] = 'other_offer_'+attempt['status']
-            if attempt['status'] == 'outcome_unknown':
-                message = 'A different reservation request for these dates has an uncertain outcome. I will not make another booking until it is checked.'
-            else:
-                message = 'A different reservation for these dates is already confirmed. No additional booking has been made.'
-            return self._stop(episode,'closed_other_offer',message)
-        if attempt['status'] == 'outcome_unknown':
-            return self._stop(episode,'outcome_unknown','The reservation outcome is uncertain. A reservation may exist, so I will not try again until it is checked.')
-        return self._stop(episode,'confirmed','This reservation is already confirmed. No additional booking has been made.')
-
     def _outcome_message(self, result):
         status = result.get('status','failed')
         if status == 'confirmed':
@@ -349,8 +291,11 @@ class Agent:
             if not previous.get('available',True): state = 'unavailable'
             elif not previous.get('compatible',True): state = 'incompatible'
             elif previous.get('missing_fields'): state = 'waiting_information'
-            elif not context['authorized']: state = 'authorization_required'
-            else: state = 'waiting_information'
+            else: state = 'waiting_for_user'
+            if context['watch_state'] in {'confirmed','outcome_unknown','booking'}:
+                prior=next((a for a in context['booking_attempts'] if a['status'] in {'confirmed','submitted','outcome_unknown'}),None)
+                state=('closed_other_offer' if prior and prior['offer_id']!=conversation['offer_id'] else
+                       'outcome_unknown' if context['watch_state']=='booking' else context['watch_state'])
             result = {'status':'queued','conversation_id':conversation['id'],'reason_code':'message_queued'}
             execution = execution or {'trace_id':new_id(),'call_id':new_id(),'started':time.monotonic()}
             with self.store.transaction() as conn:
@@ -376,7 +321,7 @@ class Agent:
             return result, state
         if name not in {'lookup_availability','make_booking'}:
             raise ValueError('Unknown tool name')
-        expected = {'offer_id','client'} if name=='lookup_availability' else {'offer_id'}
+        expected = {'offer_id','client'} if name=='lookup_availability' else {'offer_id','authorization'}
         if set(arguments) != expected:
             raise ValueError('Unexpected or missing tool arguments')
         offer_id = clean_text(arguments['offer_id'],'offer_id',128)
@@ -387,6 +332,8 @@ class Agent:
                 raise ValueError('client must be an object')
             incoming = {k:v for k,v in arguments['client'].items() if v is not None}
             incoming = validate_client(incoming, partial=True)
+            if context['read_only'] and dict(context['client'],**incoming)!=context['client']:
+                return {'status':'failed','reason_code':'read_only_reply','detail':'Booking state is read-only; do not change client details.'}, None
             with self.store.transaction() as conn:
                 conversation = self.store.get('conversations',conversation['id'],conn)
                 if self.store.get('watches',conversation['watch_id'],conn)['state'] == 'deleted':
@@ -400,16 +347,13 @@ class Agent:
                 if details != client['details']:
                     client.update(details=details,version=client['version']+1)
                     self.store.put('clients',client,conn)
-                    conversation = self.store.get('conversations',conversation['id'],conn)
-                    conversation['authorization'] = None
-                    self.store.put('conversations',conversation,conn)
             result = self.provider.lookup_availability(offer_id,client['details'])
             result['client_version'] = client['version']
             episode['validated'] = {'offer_id':offer_id,'client_version':client['version']}
             return result, None
-        return self._book(conversation,context,episode)
+        return self._book(conversation,context,episode,arguments['authorization'])
 
-    def _book(self, conversation, context, episode):
+    def _book(self, conversation, context, episode, authorization):
         with self.store.transaction() as conn:
             client = self.store.get('clients',conversation['client_id'],conn)
             conversation = self.store.get('conversations',conversation['id'],conn)
@@ -418,13 +362,30 @@ class Agent:
                 return {'status':'failed','reason_code':'watch_deleted'}, 'watch_deleted'
             if conversation.get('inbound_revision',0) != context['inbound_revision']:
                 return {'status':'needs_information','reason_code':'newer_reply'}, 'superseded'
-            authorization = conversation.get('authorization')
-            if not authorization or authorization != {'offer_id':conversation['offer_id'],'client_version':client['version']}:
-                return {'status':'needs_information','reason_code':'authorization_required'}, None
+            attempts = [a for a in self.store.list('attempts',conn)
+                        if a.get('watch_id')==conversation['watch_id'] or a['conversation_id']==conversation['id']]
+            terminal=next((a for a in attempts if a['status'] in {'confirmed','submitted','outcome_unknown'}),None)
+            if terminal:
+                status='outcome_unknown' if terminal['status']=='submitted' else terminal['status']
+                episode['related_booking']=self._attempt_reference(terminal)
+                state='closed_other_offer' if terminal['offer_id']!=conversation['offer_id'] else status
+                return dict(terminal.get('result',{}),status=status,reason_code='existing_attempt'),state
+            if not isinstance(authorization,dict) or set(authorization)!={'message_id','client_version','quote'}:
+                raise ValueError('authorization requires message_id, client_version and quote')
+            if type(authorization['client_version']) is not int or authorization['client_version']<1:
+                raise ValueError('authorization client_version must be a positive integer')
+            message_id=clean_text(authorization['message_id'],'message_id',128)
+            quote=clean_text(authorization['quote'],'quote',100000)
+            message=self.store.get('messages',message_id,conn)
+            if (not quote or not message or message['conversation_id']!=conversation['id']
+                    or message.get('direction')!='inbound' or message_id!=conversation.get('latest_inbound_id')
+                    or not context.get('latest_email') or context['latest_email']['id']!=message_id
+                    or not message.get('booking_eligible') or message.get('read_only')
+                    or quote not in message['body'] or authorization['client_version']!=client['version']):
+                return {'status':'needs_information','reason_code':'authorization_evidence_invalid'}, None
             if context['client_version'] != client['version'] or episode.get('validated') != {'offer_id':conversation['offer_id'],'client_version':client['version']}:
                 return {'status':'needs_information','reason_code':'fresh_lookup_required'}, None
-            attempts = [a for a in self.store.list('attempts',conn) if a['conversation_id']==conversation['id']]
-            prior = next((a for a in attempts if a['status'] in {'confirmed','submitted','outcome_unknown'} or a['client_version']==client['version']),None)
+            prior = next((a for a in attempts if a['conversation_id']==conversation['id'] and a['client_version']==client['version']),None)
             if prior:
                 status = 'outcome_unknown' if prior['status']=='submitted' else prior['status']
                 return dict(prior.get('result',{}),status=status,reason_code='existing_attempt'), status
@@ -433,7 +394,7 @@ class Agent:
                 return {'status':'failed','reason_code':'watch_not_active'}, 'failed'
             attempt = {'id':new_id(),'conversation_id':conversation['id'],'watch_id':watch['id'],
                        'offer_id':conversation['offer_id'],'client_version':client['version'],
-                       'client':client['details'],'status':'submitted','created_at':self.store.clock()}
+                       'client':client['details'],'authorization':authorization,'status':'submitted','created_at':self.store.clock()}
             self.store.put('attempts',attempt,conn)
             # Freeze watch as soon as a potentially irreversible submission starts.
             watch['state'] = 'booking'

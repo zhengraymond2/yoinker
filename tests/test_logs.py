@@ -107,12 +107,12 @@ class LogTests(unittest.TestCase):
         service.poll()
         conversation = self.store.list('conversations')[0]
         for message in self.store.list('messages'): service.deliver(message['id'])
-        event = service.reply(conversation['id'],'Please book',authorize=True,offer_id=offer['id'])
+        event = service.reply(conversation['id'],'Please book')
         return provider, conversation, event
 
     def test_agent_booking_lifecycle_logs_persist_and_replay_does_not_duplicate(self):
         provider, conversation, event = self.booking_environment('success')
-        episode = Agent(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
+        episode = Agent(self.store,provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
         self.assertEqual(episode['state'],'confirmed')
         events = [e for e in self.store.logs() if e['kind'].startswith('booking_')]
         self.assertEqual([e['kind'] for e in events], ['booking_attempted','booking_confirmed'])
@@ -120,7 +120,7 @@ class LogTests(unittest.TestCase):
         self.assertTrue(all(e['details']['attempt_id']==attempt['id'] for e in events))
         self.assertEqual(events[-1]['details']['booking_id'], provider.bookings()[0]['id'])
         self.assertNotIn('test_private_reference', json.dumps(self.store.logs()))
-        Agent(Store(self.path),provider,ScriptedModel()).run(conversation['id'],event['id'])
+        Agent(Store(self.path),provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
         self.assertEqual(len([e for e in self.store.logs() if e['kind'].startswith('booking_')]), 2)
 
     def test_agent_failed_and_uncertain_booking_logs_do_not_claim_success(self):
@@ -130,7 +130,7 @@ class LogTests(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 self.store.reset()
                 provider, conversation, event = self.booking_environment(scenario)
-                episode = Agent(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
+                episode = Agent(self.store,provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
                 self.assertEqual(episode['state'], state)
                 events = [e for e in self.store.logs() if e['kind'].startswith('booking_')]
                 self.assertEqual([e['kind'] for e in events], ['booking_attempted',kind])
@@ -142,8 +142,8 @@ class LogTests(unittest.TestCase):
         self.store.put('attempts', {'id':'interrupted','watch_id':conversation['watch_id'],
             'conversation_id':conversation['id'],'offer_id':conversation['offer_id'],
             'client_version':1,'status':'submitted'})
-        Agent(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
-        Agent(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
+        Agent(self.store,provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
+        Agent(self.store,provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
         events = [e for e in self.store.logs() if e['kind']=='booking_outcome_unknown']
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]['details']['reason_code'],'interrupted_submission')
@@ -237,10 +237,10 @@ class LogTests(unittest.TestCase):
         before_messages = self.store.list('messages')
         outer = self
         class DeleteBeforeBook(Agent):
-            def _book(self, conversation, context, episode):
+            def _book(self, conversation, context, episode, authorization):
                 outer.delete_fixture_watch(conversation)
-                return super()._book(conversation,context,episode)
-        episode = DeleteBeforeBook(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
+                return super()._book(conversation,context,episode,authorization)
+        episode = DeleteBeforeBook(self.store,provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
         self.assertEqual(episode['state'],'watch_deleted')
         self.assertEqual(self.store.list('messages'),before_messages)
         self.assertEqual(self.store.list('attempts'),[])
@@ -270,7 +270,7 @@ class LogTests(unittest.TestCase):
                     self.delete_fixture_watch(conversation)
                     return original_booking(*args)
                 with patch.object(provider,'make_booking',side_effect=deleting_booking):
-                    episode = Agent(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
+                    episode = Agent(self.store,provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
                 self.assertEqual(episode['state'],'watch_deleted')
                 self.assertEqual(self.store.get('watches',conversation['watch_id'])['state'],'deleted')
                 self.assertEqual(self.store.list('attempts')[0]['status'],status)

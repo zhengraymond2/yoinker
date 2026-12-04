@@ -151,7 +151,7 @@ class OpenRouterTests(unittest.TestCase):
             service.poll()
             conversation=store.list('conversations')[0]
             service.deliver(store.list('messages')[0]['id'])
-            event=service.reply(conversation['id'],'Please book.',authorize=True,offer_id=offer['id'])
+            event=service.reply(conversation['id'],'Please book.')
             message={'role':'assistant','content':None,'tool_calls':[{'id':'bad','type':'function',
                 'function':{'name':'lookup_availability','arguments':'{"client":{"group_size":1e999}}'}}]}
             with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:

@@ -177,7 +177,7 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
                         'scenario':'success', 'expires_at':clock()+3600}
                     offer_data.update(case.get('offer', {}))
                     offer = provider.expose(offer_data)
-                    client = {'name':'Sam Learner','email':'sam@example.test',
+                    client = {'name':'Sam Learner','email':'rwen6228@gmail.com',
                               'payment_reference':'test_ok','arrival_time':'16:00'}
                     for key in case.get('omit_client', []):
                         client.pop(key, None)
@@ -194,11 +194,8 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
                         trace_offset = len(store.list('traces'))
                         message_offset = len(store.list('messages'))
                         clock.now += stage.get('advance_seconds', 0)
-                        service.reply(conversation['id'], stage['text'],
-                                      client_updates=stage.get('updates', {}),
-                                      authorize=stage.get('authorize', False),
-                                      offer_id=offer['id'] if stage.get('authorize') else None)
-                        model = ScriptedModel() if scripted else OpenRouterModel(model=report['model'])
+                        service.reply(conversation['id'], stage['text'])
+                        model = ScriptedModel(**stage.get('scripted_decision',{})) if scripted else OpenRouterModel(model=report['model'])
                         worker = Worker(service, model=model, tool_budget=tool_budget)
                         # Bounded software drain, without real sleeps. No reset or
                         # expectation data is exposed to the agent.

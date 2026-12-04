@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from reservation_lab.mail import (MailSettings, SMTPIMAPTransport, SimulatedMailTransport,
-    DeliveryFailed, DeliveryUnknown, load_dotenv, parse_reply)
+    DeliveryFailed, DeliveryUnknown, load_dotenv)
 from reservation_lab.service import Service
 from reservation_lab.storage import Store
 from reservation_lab.worker import Worker
@@ -80,18 +80,23 @@ class MailTests(unittest.TestCase):
         message=self.store.get('messages',self.message['id'])
         data={'source_id':'1:23','uid_validity':'1','uid':23,'message_id':'<reply@example.test>',
               'references':[message['email_message_id']],'in_reply_to':[message['email_message_id']],'sender':'rwen6228@gmail.com',
-              'body':'AUTHORIZE '+self.offer['id']+'\nDETAILS {"phone":"+1 555 010 0123"}\nPlease reserve.'}
+              'body':'Please reserve this site. My phone is +1 555 010 0123.\n\nOn Tuesday the app wrote:\n> Lake July 1–3.'}
         data.update(updates); return data
 
-    def test_correlated_real_reply_is_atomic_and_deduplicated(self):
-        self.transport.incoming=[self.incoming()]
+    def test_correlated_real_reply_is_raw_atomic_and_deduplicated(self):
+        incoming=self.incoming()
+        self.transport.incoming=[incoming]
         self.assertEqual(self.service.receive_emails(),1)
         self.assertEqual(self.service.receive_emails(),0)
         self.assertEqual(len(self.store.events()),1)
-        self.assertEqual(len([m for m in self.store.list('messages') if m['direction']=='inbound']),1)
-        client=self.store.get('clients',self.watch['client_id'])
-        self.assertEqual(client['details']['phone'],'+1 555 010 0123')
-        self.assertEqual(self.store.get('conversations',self.conversation['id'])['authorization']['offer_id'],self.offer['id'])
+        messages=[m for m in self.store.list('messages') if m['direction']=='inbound']
+        self.assertEqual(len(messages),1)
+        self.assertEqual(messages[0]['body'],incoming['body'])
+        self.assertEqual(messages[0]['sender'],'rwen6228@gmail.com')
+        self.assertEqual(messages[0]['email_message_id'],incoming['message_id'])
+        self.assertTrue(messages[0]['booking_eligible'])
+        self.assertNotIn('phone',self.store.get('clients',self.watch['client_id'])['details'])
+        self.assertNotIn('authorization',self.store.get('conversations',self.conversation['id']))
         self.assertEqual(self.store.get('mail_cursors','test-mailbox')['last_uid'],23)
 
     def test_wrong_sender_unrelated_echo_and_duplicate_message_id_are_ignored(self):
@@ -107,16 +112,7 @@ class MailTests(unittest.TestCase):
         self.assertEqual(self.service.receive_emails(),0)
         self.assertEqual(len(self.store.events()),1)
 
-    def test_quoted_authorization_does_not_authorize(self):
-        self.transport.incoming=[self.incoming(body='book it\n\nOn Tuesday, App wrote:\nAUTHORIZE '+self.offer['id'])]
-        self.assertEqual(self.service.receive_emails(),1)
-        self.assertIsNone(self.store.get('conversations',self.conversation['id'])['authorization'])
 
-    def test_reply_parser_rejects_bad_details_and_quoted_commands(self):
-        parsed=parse_reply('Hello\n> AUTHORIZE abc\nDETAILS {"group_size":20}','abc')
-        self.assertFalse(parsed['authorize']); self.assertEqual(parsed['client_updates'],{})
-        with self.assertRaises(ValueError): parse_reply('DETAILS {"credit_card":"123"}','abc')
-        with self.assertRaises(ValueError): parse_reply('DETAILS []','abc')
 
     def test_config_and_dotenv_are_validated_without_expansion_or_leaks(self):
         path=Path(self.tmp.name)/'.env'; path.write_text('MAIL_USER=test@example.test\nMAIL_PASSWORD="$(echo unsafe)"\nSMTP_PORT=465\n')
@@ -136,13 +132,6 @@ class MailTests(unittest.TestCase):
         message=self.store.get('messages',self.message['id'])
         self.assertEqual(message['status'],'delivered'); self.assertEqual(message['transport'],'simulated')
 
-    def test_legacy_recipient_upgrade_preserves_history_and_queues_once(self):
-        client=self.store.get('clients',self.watch['client_id']); client['details']['email']='sam@example.test'; client.pop('mail_schema_version',None); self.store.put('clients',client)
-        old=dict(self.message,status='delivered'); self.store.put('messages',old)
-        self.service.prepare_real_email(); self.service.prepare_real_email()
-        self.assertEqual(self.store.get('clients',client['id'])['details']['email'],'rwen6228@gmail.com')
-        self.assertEqual(self.store.get('messages',old['id'])['status'],'delivered')
-        self.assertEqual(len([m for m in self.store.list('messages') if m.get('dedupe_key','').startswith('upgrade:')]),1)
 
     def test_deleting_watch_cancels_pending_mail_and_preserves_history(self):
         self.service.delete_watch(self.watch['id'])
@@ -197,33 +186,23 @@ class MailTests(unittest.TestCase):
             'references':[message['email_message_id']],'sender':'another-user@example.test','body':'Please wait.'}]
         self.assertEqual(self.service.receive_emails(),1)
 
-    def test_malformed_newer_reply_revokes_authorization_and_supersedes_decision(self):
+    def test_any_newer_raw_reply_supersedes_pending_decision(self):
         from reservation_lab.agent import Agent, ScriptedModel
-        incoming=self.incoming(body='Please wait\nDETAILS {bad}')
-        prior=self.service.reply(self.conversation['id'],'Book this offer.',authorize=True,offer_id=self.offer['id'])
-        before=self.store.get('conversations',self.conversation['id'])['inbound_revision']
+        incoming=self.incoming(body='Please wait\nDETAILS {bad}\n> Old quoted text')
+        prior=self.service.reply(self.conversation['id'],'Book this offer.')
         service=self.service; transport=self.transport
-        class NewInvalidReply(ScriptedModel):
+        class NewReply(ScriptedModel):
             def respond(self,context,history,tools):
                 response=super().respond(context,history,tools)
                 if response['calls'][0]['name']=='make_booking':
-                    transport.incoming=[incoming]
-                    service.receive_emails()
+                    transport.incoming=[incoming]; service.receive_emails()
                 return response
-        episode=Agent(self.store,self.service.provider,NewInvalidReply()).run(self.conversation['id'],prior['id'])
+        episode=Agent(self.store,self.service.provider,NewReply(authorize=True)).run(self.conversation['id'],prior['id'])
         self.assertEqual(episode['state'],'superseded')
-        conversation=self.store.get('conversations',self.conversation['id'])
-        self.assertGreater(conversation['inbound_revision'],before)
-        self.assertIsNone(conversation['authorization'])
+        latest=self.store.get('messages',self.store.get('conversations',self.conversation['id'])['latest_inbound_id'])
+        self.assertEqual(latest['body'],incoming['body'])
         self.assertFalse(self.store.list('attempts'))
-        self.assertFalse(self.service.provider.bookings())
 
-    def test_demo_migration_runs_once_and_does_not_reroute_future_recipients(self):
-        self.service.prepare_real_email()
-        future=self.service.create_watch({'location':'Other','start_date':'2035-07-01','end_date':'2035-07-03',
-            'group_size':2,'client':{'email':'sam@example.test'}})
-        self.service.prepare_real_email()
-        self.assertEqual(self.store.get('clients',future['client_id'])['details']['email'],'sam@example.test')
 
     def test_snapshot_reports_actual_daemon_mode_and_heartbeat_separately(self):
         Worker(Service(self.store,mail_transport=SimulatedMailTransport()))
@@ -238,27 +217,20 @@ class MailTests(unittest.TestCase):
         self.store.clock=lambda:2000
         self.assertFalse(self.service.snapshot()['mail']['daemon_fresh'])
 
-    def test_current_schema_recipient_is_never_mistaken_for_legacy_demo(self):
-        client=self.store.get('clients',self.watch['client_id'])
-        client['details']['email']='sam@example.test'; self.store.put('clients',client)
-        self.service.prepare_real_email()
-        self.assertEqual(self.store.get('clients',client['id'])['details']['email'],'sam@example.test')
 
-    def test_invalid_reply_message_id_replay_cannot_revoke_newer_authorization(self):
-        invalid=self.incoming(body='Please wait\nDETAILS {bad}')
-        self.transport.incoming=[invalid]
-        self.assertEqual(self.service.receive_emails(),0)
-        valid=dict(invalid,source_id='1:24',uid=24,message_id='<new-valid-reply>',body='AUTHORIZE '+self.offer['id'])
-        self.transport.incoming=[valid]
+    def test_message_id_replay_cannot_supersede_newer_raw_reply(self):
+        incoming=self.incoming(body='Please wait\nDETAILS {bad}')
+        self.transport.incoming=[incoming]
+        self.assertEqual(self.service.receive_emails(),1)
+        later=dict(incoming,source_id='1:24',uid=24,message_id='<new-valid-reply>',body='Please reserve it')
+        self.transport.incoming=[later]
         self.assertEqual(self.service.receive_emails(),1)
         before=self.store.get('conversations',self.conversation['id'])
-        queued=len([m for m in self.store.list('messages') if m.get('status')=='queued'])
-        self.transport.incoming=[dict(invalid,source_id='2:40',uid_validity='2',uid=40)]
+        self.transport.incoming=[dict(incoming,source_id='2:40',uid_validity='2',uid=40)]
         self.assertEqual(self.service.receive_emails(),0)
         after=self.store.get('conversations',self.conversation['id'])
-        self.assertEqual(after['authorization'],before['authorization'])
+        self.assertEqual(after['latest_inbound_id'],before['latest_inbound_id'])
         self.assertEqual(after['inbound_revision'],before['inbound_revision'])
-        self.assertEqual(len([m for m in self.store.list('messages') if m.get('status')=='queued']),queued)
 
     def test_sent_snapshot_is_persisted_before_transport_and_used_by_logs(self):
         store=self.store
@@ -276,45 +248,18 @@ class MailTests(unittest.TestCase):
         self.store.put('messages',saved)
         entry=next(log for log in self.service.snapshot()['daemon_logs'] if log['kind']=='email_sent')
         self.assertEqual(entry['email'],{'to':'rwen6228@gmail.com','subject':transport.sent[0]['subject'],
-                         'body':transport.sent[0]['body'],'content_source':'sent_snapshot'})
-        self.assertEqual(set(entry['email']),{'to','subject','body','content_source'})
+                         'body':transport.sent[0]['body']})
+        self.assertEqual(set(entry['email']),{'to','subject','body'})
 
-    def test_legacy_sent_email_log_uses_only_recorded_content_without_reconstruction(self):
-        legacy={'id':'legacy-sent','direction':'outbound','conversation_id':self.conversation['id'],
-                'status':'sent','body':'The old stored email body.','to':'historic@example.test'}
-        self.store.put('messages',legacy)
-        self.store.log('email_sent','Historical send',{'message_id':legacy['id']})
+    def test_log_omits_email_content_when_no_sent_snapshot_exists(self):
+        message={'id':'no-snapshot','direction':'outbound','conversation_id':self.conversation['id'],
+                'status':'sent','body':'An unsent draft is not proof of what was sent.','to':'historic@example.test'}
+        self.store.put('messages',message)
+        self.store.log('email_sent','Historical send',{'message_id':message['id']})
         entry=next(log for log in self.service.snapshot()['daemon_logs'] if log['kind']=='email_sent')
-        self.assertEqual(entry['email'],{'to':'historic@example.test','subject':'',
-                         'body':legacy['body'],'content_source':'legacy_stored'})
-        self.assertNotIn('sent_body',self.store.get('messages',legacy['id']))
-        self.assertFalse(self.transport.sent)
+        self.assertNotIn('email',entry)
 
-    def test_friendly_consent_is_exact_and_correlated_to_current_client_details(self):
-        for text in ('Yes, book this reservation.','YES, BOOK THIS RESERVATION!', 'yes, book this reservation'):
-            with self.subTest(text=text): self.assertTrue(parse_reply(text,self.offer['id'])['authorize'])
-        for text in ('book it','yes','Yes, book this reservation?', 'No, do not book this reservation.', 'Yes, book this reservation. Actually, wait.',
-                     'Yes, book this reservation.\nOnly if all eight of us fit.', '"Yes, book this reservation."'):
-            with self.subTest(text=text): self.assertFalse(parse_reply(text,self.offer['id'])['authorize'])
-        for text in ('> Yes, book this reservation.','On Tuesday, App wrote:\nYes, book this reservation.'):
-            with self.subTest(text=text):
-                try: result=parse_reply(text,self.offer['id'])
-                except ValueError: continue
-                self.assertFalse(result['authorize'])
-        self.transport.incoming=[self.incoming(body='Yes, book this reservation.')]
-        self.assertEqual(self.service.receive_emails(),1)
-        conversation=self.store.get('conversations',self.conversation['id'])
-        client=self.store.get('clients',self.watch['client_id'])
-        self.assertEqual(conversation['authorization'],{'offer_id':self.offer['id'],'client_version':client['version']})
 
-    def test_friendly_consent_cannot_approve_a_changed_snapshot(self):
-        incoming=self.incoming(body='Yes, book this reservation.')
-        client=self.store.get('clients',self.watch['client_id'])
-        client['details']['group_size']=3; client['version']+=1
-        self.store.put('clients',client)
-        self.transport.incoming=[incoming]
-        self.assertEqual(self.service.receive_emails(),1)
-        self.assertIsNone(self.store.get('conversations',self.conversation['id'])['authorization'])
 
     def test_follow_up_payload_does_not_add_commands_or_simulation_boilerplate(self):
         self.service.deliver(self.message['id'])
@@ -330,16 +275,16 @@ class MailTests(unittest.TestCase):
         self.service.deliver(self.message['id'])
         event=self.service.reply(self.conversation['id'],'book it')
         episode=Agent(self.store,self.service.provider,ScriptedModel()).run(self.conversation['id'],event['id'])
-        self.assertEqual(episode['state'],'authorization_required')
+        self.assertEqual(episode['state'],'waiting_for_user')
         contact=next(t['arguments']['message'] for t in self.store.list('traces') if t['name']=='contact_user')
-        self.assertIn('Yes, book this reservation.',contact)
+        self.assertIn('Please confirm whether',contact)
         for technical in ('AUTHORIZE','DETAILS','simulated',self.offer['id']): self.assertNotIn(technical,contact)
 
     def test_booking_outcome_email_is_customer_copy_without_internal_identifiers(self):
         from reservation_lab.agent import Agent, ScriptedModel
         self.service.deliver(self.message['id'])
-        event=self.service.reply(self.conversation['id'],'Please reserve this site.',authorize=True,offer_id=self.offer['id'])
-        episode=Agent(self.store,self.service.provider,ScriptedModel()).run(self.conversation['id'],event['id'])
+        event=self.service.reply(self.conversation['id'],'Please reserve this site.')
+        episode=Agent(self.store,self.service.provider,ScriptedModel(authorize=True)).run(self.conversation['id'],event['id'])
         self.assertEqual(episode['state'],'confirmed')
         notice=next(m for m in self.store.list('messages') if m['status']=='queued')
         self.service.deliver(notice['id'])
@@ -359,14 +304,6 @@ class MailTests(unittest.TestCase):
         body=self.transport.sent[-1]['body']
         for internal in ('OPENAI_API_KEY','model','episode','tool','trace','simulated'): self.assertNotIn(internal,body)
 
-    def test_fresh_customer_labels_and_conditions_are_not_trimmed_into_consent(self):
-        for label in ('Date','Subject','From','Sent'):
-            body='Yes, book this reservation.\n'+label+': only if you change it to July 12.'
-            with self.subTest(label=label):
-                parsed=parse_reply(body,self.offer['id'])
-                self.assertFalse(parsed['authorize'])
-                self.assertIn('only if',parsed['text'])
-        self.assertFalse(parse_reply('Yes, book this reservation.\nOn Friday, the host wrote: only if the dates change.',self.offer['id'])['authorize'])
 
     def test_merged_reference_thread_cannot_authorize_a_different_reservation(self):
         incoming=self.incoming(body='Yes, book this reservation.')
@@ -382,28 +319,65 @@ class MailTests(unittest.TestCase):
         self.transport.incoming=[incoming]
         self.assertEqual(self.service.receive_emails(),1)
         self.assertEqual(self.store.events()[0]['payload']['conversation_id'],self.conversation['id'])
-        self.assertIsNone(self.store.get('conversations',self.conversation['id'])['authorization'])
-        self.assertIsNone(self.store.get('conversations',other_conversation['id'])['authorization'])
+        inbound=next(m for m in self.store.list('messages') if m['direction']=='inbound')
+        self.assertFalse(inbound['booking_eligible'])
 
-    def test_direct_parent_version_cannot_be_bypassed_by_newer_reference(self):
-        incoming=self.incoming(body='Yes, book this reservation.')
-        client=self.store.get('clients',self.watch['client_id'])
-        client['version']+=1; client['details']['group_size']=3; self.store.put('clients',client)
-        with self.store.transaction() as conn:
-            current=self.service._queue_message(conn,self.conversation['id'],'Please confirm the revised details.','revised-client')
-        self.service.deliver(current['id'])
-        current=self.store.get('messages',current['id'])
-        incoming['references'].append(current['email_message_id'])
-        self.transport.incoming=[incoming]
-        self.assertEqual(self.service.receive_emails(),1)
-        self.assertIsNone(self.store.get('conversations',self.conversation['id'])['authorization'])
 
-    def test_friendly_consent_requires_a_unique_direct_parent(self):
-        incoming=self.incoming(body='Yes, book this reservation.')
+    def test_weak_thread_correlation_reaches_agent_but_is_ineligible_for_booking(self):
+        incoming=self.incoming(body='Please reserve this site')
         incoming.pop('in_reply_to')
         self.transport.incoming=[incoming]
         self.assertEqual(self.service.receive_emails(),1)
-        self.assertIsNone(self.store.get('conversations',self.conversation['id'])['authorization'])
+        inbound=next(m for m in self.store.list('messages') if m['direction']=='inbound')
+        self.assertFalse(inbound['booking_eligible'])
+
+
+    def test_real_imap_invalid_decoded_body_supersedes_old_booking_decision(self):
+        from email.message import EmailMessage
+        from reservation_lab.agent import Agent, ScriptedModel
+        outgoing=self.incoming()
+        event=self.service.reply(self.conversation['id'],'Please book this site')
+        mail=EmailMessage(); mail['From']='rwen6228@gmail.com'; mail['To']='yoinker.reservations@gmail.com'
+        mail['Message-ID']='<unsafe-reply@example.test>'; mail['In-Reply-To']=outgoing['in_reply_to'][0]
+        mail.set_content('Stop before booking.\x00')
+        raw=mail.as_bytes(); headers=raw.split(b'\n\n')[0]+b'\n\n'
+        with patch('reservation_lab.mail.imaplib.IMAP4_SSL') as factory:
+            imap=factory.return_value; imap.select.return_value=('OK',[b'1'])
+            imap.response.side_effect=lambda name: ('OK',[b'1' if name=='UIDVALIDITY' else b'24'])
+            def uid(command,*args):
+                if command=='search': return 'OK',[b'23']
+                if 'HEADER.FIELDS' in args[-1]: return 'OK',[(b'23 (BODY[HEADER]',headers),b' RFC822.SIZE 500)']
+                return 'OK',[(b'23 BODY[]',raw)]
+            imap.uid.side_effect=uid
+            records=SMTPIMAPTransport(MailSettings.from_env({'MAIL_USER':'app@example.test','MAIL_PASSWORD':'test'})).receive(
+                cursor={'uid_validity':'1','last_uid':22},known_message_ids=[outgoing['in_reply_to'][0]])
+        self.assertFalse(records[0]['ignored'])
+        self.assertIn('\x00',records[0]['body'])
+        service=self.service; transport=self.transport
+        class IncomingAtBooking(ScriptedModel):
+            def respond(self,context,history,tools):
+                response=super().respond(context,history,tools)
+                if response['calls'][0]['name']=='make_booking':
+                    transport.incoming=records; service.receive_emails()
+                return response
+        episode=Agent(self.store,self.service.provider,IncomingAtBooking(authorize=True)).run(self.conversation['id'],event['id'])
+        self.assertEqual(episode['state'],'superseded')
+        latest=self.store.get('messages',self.store.get('conversations',self.conversation['id'])['latest_inbound_id'])
+        self.assertFalse(latest['booking_eligible'])
+        self.assertIn('failed input validation',latest['body'])
+        self.assertNotIn('\x00',latest['body'])
+        self.assertFalse(self.store.list('attempts'))
+        before=self.store.get('conversations',self.conversation['id'])['inbound_revision']
+        self.assertEqual(self.service.receive_emails(),0)
+        self.assertEqual(self.store.get('conversations',self.conversation['id'])['inbound_revision'],before)
+
+    def test_ingestion_rejects_invalid_provenance_input(self):
+        self.service.deliver(self.message['id'])
+        for metadata in ({'email_message_id':'bad\nheader'}, {'source_id':'x'*201},
+                         {'references':'not an array'}, {'in_reply_to':[False]}, {'transport':'smtp-ish'}):
+            with self.subTest(metadata=metadata),self.assertRaises(ValueError):
+                self.service.reply(self.conversation['id'],'Hello',**metadata)
+        self.assertFalse(self.store.events())
 
 
 if __name__=='__main__': unittest.main()
@@ -503,3 +477,16 @@ class NetworkBoundaryTests(unittest.TestCase):
             imap.uid.reset_mock()
             transport.receive(cursor={'uid_validity':'42','last_uid':1000},known_message_ids=['<out@reservation-lab.local>'])
             imap.uid.assert_called_once_with('search',None,'UID','1001:2000')
+
+    def test_oversized_related_email_keeps_routing_without_downloading_body(self):
+        header=b'From: rwen6228@gmail.com\r\nMessage-ID: <oversize>\r\nIn-Reply-To: <out@reservation-lab.local>\r\n\r\n'
+        with patch('reservation_lab.mail.imaplib.IMAP4_SSL') as factory:
+            imap=factory.return_value; imap.select.return_value=('OK',[b'1'])
+            imap.response.side_effect=lambda name: ('OK',[b'42' if name=='UIDVALIDITY' else b'2'])
+            imap.uid.side_effect=lambda command,*args: ('OK',[b'1']) if command=='search' else ('OK',[(b'1 BODY[HEADER]',header),b' RFC822.SIZE 900000)'])
+            records=SMTPIMAPTransport(self.settings()).receive(cursor={'uid_validity':'42','last_uid':0},known_message_ids=['<out@reservation-lab.local>'])
+        self.assertFalse(records[0]['ignored'])
+        self.assertTrue(records[0]['invalid_content'])
+        self.assertIsNone(records[0]['body'])
+        self.assertEqual(records[0]['sender'],'rwen6228@gmail.com')
+        self.assertEqual(len([call for call in imap.uid.call_args_list if call.args[0]=='fetch']),1)

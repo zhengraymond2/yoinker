@@ -10,7 +10,7 @@ import uuid
 
 from .domain import clean_text, validate_client, validate_watch
 from .provider import FakeReservationClient
-from .mail import DeliveryFailed, DeliveryUnknown, MailUnavailable, parse_reply
+from .mail import DeliveryFailed, DeliveryUnknown, MailUnavailable
 
 
 TABLES = ('watches', 'offers', 'clients', 'conversations', 'messages', 'attempts', 'traces', 'episodes')
@@ -46,7 +46,7 @@ class Service:
         preferences and client details. Unknown and malformed values are rejected.
         """
         validated = validate_watch(data)
-        client = {'id': new_id(), 'version': 1, 'mail_schema_version':1, 'details': validated.pop('client', {})}
+        client = {'id': new_id(), 'version': 1, 'details': validated.pop('client', {})}
         for field in ('group_size', 'vehicle_type', 'vehicle_length'):
             client['details'][field] = validated[field]
         watch = dict(validated, id=new_id(), client_id=client['id'], state='active', created_at=self.store.clock())
@@ -116,7 +116,7 @@ class Service:
                     self.store.put('offers', safe_offer, conn)
                     conversation = {'id': new_id(), 'watch_id': watch['id'], 'offer_id': offer['id'],
                                     'client_id': watch['client_id'], 'state': 'notified',
-                                    'authorization': None, 'created_at': self.store.clock()}
+                                    'created_at': self.store.clock()}
                     self.store.put('conversations', conversation, conn)
                     self._queue_message(conn, conversation['id'],
                         reservation_summary(watch),
@@ -172,7 +172,7 @@ class Service:
                 message['in_reply_to']=prior[-1]['email_message_id']
                 message['references']=[m['email_message_id'] for m in prior][-20:]
             subject='Reservation at '+' '.join(watch['location'].split())
-            body=reservation_summary(watch) if message.get('dedupe_key','').startswith(('opening:','upgrade:')) else message['body']
+            body=reservation_summary(watch) if message.get('dedupe_key','').startswith('opening:') else message['body']
             body=body.replace('\r\n','\n').replace('\r','\n')
             if not body.endswith('\n'): body+='\n'
             message.update(sent_subject=subject,sent_body=body,client_version=client['version'])
@@ -201,30 +201,45 @@ class Service:
                 self.store.log('email_delivery_unknown','Email acceptance is unknown; automatic retry blocked',{'message_id':message_id},conn,key='email-unknown:'+message_id)
             self.store.put('messages',message,conn)
 
-    def reply(self, conversation_id: str, text: str, client_updates=None,
-              authorize: bool = False, offer_id: str | None = None, *, conn=None) -> dict:
-        """Persist an inbox reply, validated client edits and one episode event.
+    def reply(self, conversation_id: str, text: str, *, sender: str | None = None,
+              email_message_id: str | None = None, source_id: str | None = None,
+              transport: str = 'simulated', in_reply_to: list | None = None,
+              references: list | None = None, booking_eligible: bool = True, conn=None) -> dict:
+        """Persist an uninterpreted email and queue one bounded agent episode.
 
-        ``text`` is nonempty text, at most 5000 characters. ``client_updates`` is
-        a partial validate_client dictionary, never raw payment data. Booking
-        authorization requires ``authorize=True`` and this conversation's exact
-        ``offer_id``. Plain “book it” cannot grant authorization. Updated details
-        invalidate earlier version-specific authorization unless renewed here.
-        Every actionable reply requires explicit authorization renewal: an unchecked
-        authorize flag revokes prior authorization even when details are unchanged.
-        At least one outbound message in the conversation must be delivered.
-        After confirmed/uncertain submission, follow-up text is accepted read-only:
-        edits and authorization are ignored and flagged in the event payload.
+        ``conversation_id`` identifies an existing conversation (1..128 chars).
+        ``text`` is the decoded, nonempty plain-text body, at most 100000 chars;
+        quoted history and signatures remain intact for the model to interpret.
+        ``sender`` is a validated email address and must match the watch recipient.
+        Optional RFC message ID, source ID and header arrays retain provenance.
+        ``booking_eligible`` records trustworthy direct thread correlation, not
+        consent. Only the agent interprets consent and client-detail changes.
+        The default simulated transport is internal software-test ingestion;
+        real mail enters via receive_emails, which verifies sender and threading.
         """
         conversation_id = clean_text(conversation_id, 'conversation_id', 128)
-        text = clean_text(text, 'text', 5000)
+        text = clean_text(text, 'text', 100000)
         if not text:
             raise ValueError('text must not be empty')
-        if not isinstance(authorize, bool):
-            raise ValueError('authorize must be a boolean')
-        if client_updates is not None and not isinstance(client_updates, dict):
-            raise ValueError('client_updates must be an object')
-        updates = validate_client(client_updates or {}, partial=True)
+        if type(booking_eligible) is not bool:
+            raise ValueError('booking_eligible must be a boolean')
+        if transport not in {'real','simulated'}:
+            raise ValueError('transport must be real or simulated')
+        def header(value,name,maximum):
+            if value is None: return None
+            value=clean_text(value,name,maximum)
+            if not value or any(ord(c)<32 or ord(c)==127 for c in value):
+                raise ValueError(name+' must be nonempty single-line text')
+            return value
+        email_message_id=header(email_message_id,'email_message_id',512)
+        source_id=header(source_id,'source_id',200)
+        def header_list(values,name):
+            if values is None: return []
+            if not isinstance(values,list) or len(values)>200:
+                raise ValueError(name+' must be an array of at most 200 message IDs')
+            return [header(value,name,512) for value in values]
+        in_reply_to=header_list(in_reply_to,'in_reply_to')
+        references=header_list(references,'references')
         with self.store._using(conn) as conn:
             conversation = self.store.get('conversations', conversation_id, conn)
             if not conversation:
@@ -235,21 +250,17 @@ class Service:
             if not any(m['conversation_id'] == conversation_id and m['direction'] == 'outbound'
                        and m['status'] in {'delivered','sent'} for m in self.store.list('messages', conn)):
                 raise ValueError('A queued notification must be delivered before receiving a reply')
-            if authorize and offer_id != conversation['offer_id']:
-                raise ValueError('Authorization must select this conversation\'s exact offer_id')
             client = self.store.get('clients', conversation['client_id'], conn)
-            details = dict(client['details'], **updates)
-            if not read_only and details != client['details']:
-                client.update(details=details, version=client['version']+1)
-                self.store.put('clients', client, conn)
-                conversation['authorization'] = None
-            if not read_only:
-                conversation['authorization'] = None
-            if authorize and not read_only:
-                conversation['authorization'] = {'offer_id': offer_id, 'client_version': client['version']}
+            expected_sender=client['details'].get('email','')
+            sender=validate_client({'email':expected_sender if sender is None else sender})['email']
+            if sender.casefold()!=expected_sender.casefold():
+                raise ValueError('Sender does not match the conversation recipient')
             message = {'id': new_id(), 'conversation_id': conversation_id, 'direction': 'inbound',
                        'body': text, 'status': 'received', 'created_at': self.store.clock(),
-                       'read_only': read_only, 'ignored_changes': read_only and bool(updates or authorize)}
+                       'read_only': read_only, 'sender':sender,'transport':transport,
+                       'email_message_id':email_message_id,'source_id':source_id,
+                       'in_reply_to':in_reply_to or [],'references':references or [],
+                       'booking_eligible':booking_eligible and not read_only}
             self.store.put('messages', message, conn)
             conversation['inbound_revision'] = conversation.get('inbound_revision', 0) + 1
             conversation['latest_inbound_id'] = message['id']
@@ -257,13 +268,12 @@ class Service:
                 conversation['state'] = 'queued'
             self.store.put('conversations', conversation, conn)
             return self.store.event('agent_episode', {'conversation_id': conversation_id, 'message_id': message['id'],
-                                     'read_only':read_only, 'ignored_changes':read_only and bool(updates or authorize)},
-                                    'reply:'+message['id'], conn)
+                                     'read_only':read_only}, 'reply:'+message['id'], conn)
 
     def receive_emails(self) -> int:
         """Persist fresh, correlated replies once and queue bounded agent events.
 
-        UID receipts, client edits, authorization, inbound message, event and
+        UID receipts, raw inbound message, agent event and
         cursor advance commit together. Unrelated mail stores UID metadata only.
         Sender must match this watch's recipient; subjects alone never correlate.
         """
@@ -291,7 +301,7 @@ class Service:
                 if incoming.get('ignored'):
                     self.store.put('mail_receipts',receipt,conn); continue
                 message_id=incoming.get('message_id','')
-                if any(r.get('email_message_id')==message_id and r.get('state') in {'accepted','invalid_reply'} and r.get('account_id')==account
+                if any(r.get('email_message_id')==message_id and r.get('state') in {'accepted','invalid_content'} and r.get('account_id')==account
                        for r in self.store.list('mail_receipts',conn)):
                     self.store.put('mail_receipts',receipt,conn); continue
                 references=incoming.get('references',[])
@@ -323,30 +333,6 @@ class Service:
                 client=self.store.get('clients',conversation['client_id'],conn)
                 if incoming.get('sender','').casefold()!=client['details'].get('email','').casefold():
                     self.store.put('mail_receipts',receipt,conn); continue
-                try:
-                    parsed=parse_reply(incoming['body'],conversation['offer_id'])
-                except (ValueError,TypeError,KeyError):
-                    # A newer malformed command is still a newer user message.
-                    # Revoke stale permission and invalidate in-flight decisions;
-                    # keep only a non-actionable marker, not invalid raw content.
-                    marker={'id':new_id(),'conversation_id':conversation['id'],'direction':'inbound',
-                            'body':'Email reply rejected because its commands were invalid; no new action authorized.',
-                            'status':'received','created_at':self.store.clock(),'read_only':True,
-                            'ignored_changes':True,'transport':'real','source_id':source}
-                    self.store.put('messages',marker,conn)
-                    watch=self.store.get('watches',conversation['watch_id'],conn)
-                    if watch['state']=='active': conversation['authorization']=None
-                    conversation['inbound_revision']=conversation.get('inbound_revision',0)+1
-                    conversation['latest_inbound_id']=marker['id']
-                    self.store.put('conversations',conversation,conn)
-                    receipt.update(state='invalid_reply',email_message_id=message_id)
-                    self.store.log('email_received','Received email reply with invalid reply commands',
-                        {'conversation_id':conversation['id'],'reason_code':'invalid_reply_commands'},conn,key='received:'+receipt_id)
-                    self._queue_message(conn,conversation['id'],
-                        'I could not understand your reply. Please send a new message with the information you want to share. '
-                        'To confirm, reply: Yes, book this reservation.',
-                        'invalid-email:'+receipt_id)
-                    self.store.put('mail_receipts',receipt,conn); continue
                 if outbound['status'] in {'sending','delivery_unknown'}:
                     # A correlated reply from the expected recipient proves this
                     # notification reached them even if its SMTP response was lost.
@@ -354,52 +340,27 @@ class Service:
                     self.store.put('messages',outbound,conn)
                     self.store.log('email_sent','Email delivery confirmed by recipient reply',
                         {'message_id':outbound['id'],'conversation_id':conversation['id']},conn,key='email-sent:'+outbound['id'])
-                if parsed.get('authorization_source')=='friendly' and (not clear_parent or conflicting_references or outbound.get('client_version')!=client['version']):
-                    parsed['authorize']=False
-                event=self.reply(conversation['id'],parsed['text'],parsed['client_updates'],
-                                 parsed['authorize'],conversation['offer_id'] if parsed['authorize'] else None,conn=conn)
-                inbound=self.store.get('messages',event['payload']['message_id'],conn)
-                inbound.update(source_id=source,email_message_id=message_id,transport='real')
-                self.store.put('messages',inbound,conn)
-                receipt.update(state='accepted',email_message_id=message_id,event_id=event['id'])
+                try:
+                    event=self.reply(conversation['id'],incoming['body'],sender=incoming['sender'],
+                        email_message_id=message_id,source_id=source,transport='real',
+                        in_reply_to=parents,references=references,
+                        booking_eligible=clear_parent and not conflicting_references,conn=conn)
+                except (ValueError,TypeError,KeyError):
+                    # Invalid transport content must still supersede an older
+                    # in-flight decision. This marker describes validation only;
+                    # no semantic meaning is extracted from the rejected body.
+                    event=self.reply(conversation['id'],'[Email body unavailable: content failed input validation.]',
+                        sender=incoming['sender'],email_message_id=message_id,source_id=source,transport='real',
+                        in_reply_to=parents,references=references,booking_eligible=False,conn=conn)
+                    receipt['state']='invalid_content'
+                else:
+                    receipt['state']='accepted'
+                receipt.update(email_message_id=message_id,event_id=event['id'])
                 self.store.put('mail_receipts',receipt,conn)
                 self.store.log('email_received','Received email reply; agent event queued',
                     {'conversation_id':conversation['id'],'event_id':event['id']},conn,key='received:'+receipt_id)
                 count+=1
         return count
-
-    def prepare_real_email(self) -> None:
-        """Upgrade only legacy demo recipients/active simulated notifications.
-
-        CLI calls this once at real-email startup. Existing watches and booking
-        history are preserved. Active simulated-only conversations get one new
-        notification, rather than replaying old messages or completed outcomes.
-        Explicit offline transports never perform this migration.
-        """
-        if self.mail_status['mode']=='simulated': return
-        with self.store.transaction() as conn:
-            if self.store.get('app_meta','legacy_demo_email_migration_v1',conn): return
-            migrated=[]
-            for client in self.store.list('clients',conn):
-                if not client.get('mail_schema_version') and client.get('details',{}).get('email')=='sam@example.test':
-                    client['details']['email']='rwen6228@gmail.com'
-                    client['mail_schema_version']=1
-                    migrated.append(client['id'])
-                    client['version']=client.get('version',1)+1
-                    self.store.put('clients',client,conn)
-                    for conversation in self.store.list('conversations',conn):
-                        if conversation['client_id']==client['id']:
-                            conversation['authorization']=None
-                            self.store.put('conversations',conversation,conn)
-            for conversation in self.store.list('conversations',conn):
-                watch=self.store.get('watches',conversation['watch_id'],conn)
-                if watch['state']!='active': continue
-                messages=[m for m in self.store.list('messages',conn) if m.get('conversation_id')==conversation['id'] and m.get('direction')=='outbound']
-                if any(m.get('status')=='delivered' and m.get('transport')!='real' for m in messages) and not any(m.get('status') in {'queued','sending','sent','delivery_unknown'} for m in messages):
-                    self._queue_message(conn,conversation['id'],
-                        reservation_summary(watch),
-                        'upgrade:'+conversation['id'])
-            self.store.put('app_meta',{'id':'legacy_demo_email_migration_v1','completed_at':self.store.clock(),'migrated_client_ids':migrated},conn)
 
     def resume(self, conversation_id: str) -> dict:
         """Explicitly queue a fresh budget for a recoverable conversation.
@@ -428,11 +389,9 @@ class Service:
             if entry['kind']!='email_sent': continue
             message=messages.get(entry.get('details',{}).get('message_id'))
             if not message: continue
-            exact='sent_body' in message and 'sent_subject' in message
-            entry['email']={'to':message.get('to',''),
-                'subject':message['sent_subject'] if exact else message.get('subject',''),
-                'body':message['sent_body'] if exact else message.get('body',''),
-                'content_source':'sent_snapshot' if exact else 'legacy_stored'}
+            if 'sent_body' not in message or 'sent_subject' not in message: continue
+            entry['email']={'to':message.get('to',''),'subject':message['sent_subject'],
+                            'body':message['sent_body']}
         result.update(jobs=self.store.jobs(), events=self.store.events(), daemon_logs=logs, mail=mail,
                       inventory=self.provider.inventory() if callable(getattr(self.provider,'inventory',None)) else [],
                       provider_bookings=self.provider.bookings() if callable(getattr(self.provider,'bookings',None)) else [])

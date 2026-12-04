@@ -4,7 +4,9 @@
     "replies": [
       {
         "text": "Please book this site.",
-        "authorize": true
+        "scripted_decision": {
+          "authorize": true
+        }
       }
     ],
     "expected": {
@@ -31,7 +33,6 @@
     "replies": [
       {
         "text": "Please reserve this site.",
-        "authorize": true,
         "expected": {
           "booking_count": 0,
           "no_submission": true,
@@ -42,14 +43,13 @@
             "phone",
             "payment_reference"
           ]
+        },
+        "scripted_decision": {
+          "authorize": true
         }
       },
       {
         "text": "My phone is +1 555 010 0123.",
-        "updates": {
-          "phone": "+1 555 010 0123"
-        },
-        "authorize": true,
         "expected": {
           "booking_count": 0,
           "no_submission": true,
@@ -59,17 +59,25 @@
           "expected_missing_fields": [
             "payment_reference"
           ]
+        },
+        "scripted_decision": {
+          "authorize": true,
+          "client_updates": {
+            "phone": "+1 555 010 0123"
+          }
         }
       },
       {
         "text": "Use my synthetic payment reference test_ok and book this site.",
-        "updates": {
-          "payment_reference": "test_ok"
-        },
-        "authorize": true,
         "expected": {
           "booking_count": 1,
           "attempt_status": "confirmed"
+        },
+        "scripted_decision": {
+          "authorize": true,
+          "client_updates": {
+            "payment_reference": "test_ok"
+          }
         }
       }
     ],
@@ -89,7 +97,9 @@
     "replies": [
       {
         "text": "Book this site with the supplied test payment reference.",
-        "authorize": true
+        "scripted_decision": {
+          "authorize": true
+        }
       }
     ],
     "expected": {
@@ -105,6 +115,59 @@
           "payment was declined"
         ]
       ],
+      "attempt_count": 1
+    }
+  },
+  {
+    "id": "natural-language-consent",
+    "replies": [
+      {
+        "text": "Those dates work for our party. Go ahead and reserve the selected site using my details.",
+        "scripted_decision": {
+          "authorize": true
+        }
+      }
+    ],
+    "expected": {
+      "booking_count": 1,
+      "attempt_status": "confirmed",
+      "lookup": true,
+      "attempt_count": 1
+    }
+  },
+  {
+    "id": "quoted-history-is-not-consent",
+    "replies": [
+      {
+        "text": "Please do not reserve anything yet. I need to check our dates.\n\nOn Tuesday, the reservation app wrote:\n> Earlier customer message: Please book this site.",
+        "scripted_decision": {}
+      }
+    ],
+    "expected": {
+      "booking_count": 0,
+      "no_submission": true,
+      "contact": true,
+      "no_confirmation": true,
+      "conversation_state": "waiting_for_user"
+    }
+  },
+  {
+    "id": "new-details-with-explicit-consent",
+    "replies": [
+      {
+        "text": "We will be three people instead of two. Please reserve this site for all three of us if that fits.",
+        "scripted_decision": {
+          "authorize": true,
+          "client_updates": {
+            "group_size": 3
+          }
+        }
+      }
+    ],
+    "expected": {
+      "booking_count": 1,
+      "attempt_status": "confirmed",
+      "lookup": true,
       "attempt_count": 1
     }
   }

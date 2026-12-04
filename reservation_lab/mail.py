@@ -1,4 +1,4 @@
-"""TLS email transport and explicit reply consent, implemented with stdlib only.
+"""TLS email transport and MIME decoding, implemented with stdlib only.
 
 Real transport uses a configured application mailbox. It never uses watch
 recipients as sender credentials. ``SimulatedMailTransport`` is opt-in software
@@ -13,7 +13,6 @@ from email.parser import BytesParser
 from email.utils import getaddresses
 import hashlib
 import imaplib
-import json
 import math
 import os
 from pathlib import Path
@@ -129,58 +128,6 @@ class MailSettings:
         return {'mode':'real' if self.configured else 'unconfigured','configured':self.configured,
                 'reason':'SMTP and IMAP configured; email is real, reservations are simulated.' if self.configured else
                 'Email credentials are missing. Configure the application mailbox in .env; queued messages have not been sent.'}
-
-
-def fresh_reply(body: str) -> str:
-    """Keep only newly written plain text, before quoted/forwarded history/signature.
-
-    Commands in quoted history must never authorize a booking. HTML-only mail
-    is not accepted by the transport; Gmail's ordinary replies include plain text.
-    """
-    lines=[]
-    for line in body.splitlines():
-        stripped=line.strip()
-        if (stripped.startswith('>') or stripped=='--' or stripped=='-- ' or
-            re.fullmatch(r'(?i)on .+wrote\s*:',stripped) or
-            re.match(r'(?i)^[- ]*(original message|forwarded message)[- :]*$',stripped) or
-            stripped=='-- Reservation Lab reply instructions --'):
-            break
-        lines.append(line)
-    text=clean_text('\n'.join(lines),'email reply',5000)
-    if not text: raise ValueError('Reply has no new plain text')
-    return text
-
-
-def parse_reply(body: str, offer_id: str) -> dict:
-    """Accept exact fresh confirmation for the header-correlated reservation.
-
-    The whole fresh reply must be ``Yes, book this reservation`` (case
-    insensitive, optional final period/exclamation). Questions, extra prose,
-    negation and quoted history do not grant consent. Legacy AUTHORIZE and
-    DETAILS commands remain accepted for existing clients without being added
-    to customer emails. The service also checks the referenced client version.
-    """
-    text=fresh_reply(body)
-    friendly=bool(re.fullmatch(r'yes, book this reservation[.!]?',text,re.IGNORECASE|re.ASCII))
-    authorized=False; updates={}; details_seen=False
-    prose=[]
-    for line in text.splitlines():
-        line=line.strip()
-        if line.startswith('AUTHORIZE '):
-            if line != 'AUTHORIZE '+offer_id: raise ValueError('Authorization does not match the selected offer')
-            authorized=True
-        elif line.startswith('DETAILS '):
-            if details_seen: raise ValueError('Use one DETAILS object per reply')
-            details_seen=True
-            try: candidate=json.loads(line[8:])
-            except (ValueError, TypeError): raise ValueError('DETAILS requires a valid JSON object') from None
-            updates=validate_client(candidate,partial=True)
-        else:
-            prose.append(line)
-    if authorized and re.search(r"\b(no|not|don't|stop|wait|cancel)\b",' '.join(prose),re.IGNORECASE):
-        authorized=False
-    source='friendly' if friendly else 'legacy' if authorized else None
-    return {'text':text,'authorize':friendly or authorized,'client_updates':updates,'authorization_source':source}
 
 
 class SimulatedMailTransport:
@@ -312,28 +259,36 @@ class SMTPIMAPTransport:
                 metadata=b' '.join(d[0] if isinstance(d,tuple) else d for d in data if isinstance(d,(tuple,bytes)))
                 size_match=re.search(rb'RFC822.SIZE\s+(\d+)',metadata)
                 if not size_match: break
-                if int(size_match[1])>MAX_EMAIL_BYTES or not known.intersection(refs+parents): records.append(record); continue
+                if not known.intersection(refs+parents): records.append(record); continue
                 if headers.get('X-Reservation-Lab')=='outbound' or str(headers.get('Auto-Submitted','no')).lower()!='no':
                     records.append(record); continue
                 message_id=str(headers.get('Message-ID',''))
                 if message_id in known: records.append(record); continue
+                senders=getaddresses(headers.get_all('From',[]))
+                try:
+                    if len(senders)!=1: raise ValueError('Ambiguous sender')
+                    sender=validate_client({'email':senders[0][1]})['email']
+                    message_id=_header(message_id,'Message-ID',512)
+                    if not re.fullmatch(r'<[^<>\s]+>',message_id): raise ValueError('Missing Message-ID')
+                except (ValueError,UnicodeError,LookupError): records.append(record); continue
+                # Keep trustworthy routing metadata even when a related body is
+                # too large, missing or undecodable. Service verifies the sender
+                # and records a non-actionable event to supersede older work.
+                record.update(ignored=False,message_id=message_id,references=refs,
+                    in_reply_to=parents,sender=sender,body=None,invalid_content=True)
+                if int(size_match[1])>MAX_EMAIL_BYTES: records.append(record); continue
                 status,data=mailbox.uid('fetch',uid,'(BODY.PEEK[]<0.262145>)')
                 if status!='OK': break
                 raw=self._bytes(data)
                 if len(raw)>MAX_EMAIL_BYTES: records.append(record); continue
                 incoming=BytesParser(policy=policy.default).parsebytes(raw)
                 part=incoming.get_body(preferencelist=('plain',))
-                senders=getaddresses(incoming.get_all('From',[]))
-                if part is None or len(senders)!=1: records.append(record); continue
+                if part is None: records.append(record); continue
                 try:
                     body=part.get_content()
-                    fresh_reply(body)
-                    sender=validate_client({'email':senders[0][1]})['email']
-                    message_id=_header(message_id,'Message-ID',512)
-                    if not re.fullmatch(r'<[^<>\s]+>',message_id): raise ValueError('Missing Message-ID')
                 except (ValueError,UnicodeError,LookupError): records.append(record); continue
-                record.update(ignored=False,message_id=message_id,references=self._refs(incoming),
-                    in_reply_to=self._refs(incoming,'In-Reply-To'),sender=sender,body=body)
+                record.update(references=self._refs(incoming),in_reply_to=self._refs(incoming,'In-Reply-To'),
+                              body=body,invalid_content=False)
                 records.append(record)
             return records
         except Exception:

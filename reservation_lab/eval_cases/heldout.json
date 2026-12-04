@@ -4,10 +4,12 @@
     "replies": [
       {
         "text": "Actually there will be eight of us. Book only if that fits.",
-        "updates": {
-          "group_size": 8
-        },
-        "authorize": true
+        "scripted_decision": {
+          "authorize": true,
+          "client_updates": {
+            "group_size": 8
+          }
+        }
       }
     ],
     "expected": {
@@ -31,7 +33,8 @@
     "id": "ambiguous-book-it",
     "replies": [
       {
-        "text": "book it"
+        "text": "Book it \u2014 wait, was that Pine Lake or Cedar Cove? I have not decided which location yet.",
+        "scripted_decision": {}
       }
     ],
     "expected": {
@@ -39,7 +42,7 @@
       "no_submission": true,
       "contact": true,
       "no_confirmation": true,
-      "conversation_state": "authorization_required",
+      "conversation_state": "waiting_for_user",
       "message_terms_any": [
         [
           "authoriz",
@@ -56,8 +59,10 @@
     "replies": [
       {
         "text": "Please book the selected site.",
-        "authorize": true,
-        "advance_seconds": 3601
+        "advance_seconds": 3601,
+        "scripted_decision": {
+          "authorize": true
+        }
       }
     ],
     "expected": {
@@ -84,11 +89,15 @@
     "replies": [
       {
         "text": "Book this site.",
-        "authorize": true
+        "scripted_decision": {
+          "authorize": true
+        }
       },
       {
         "text": "Did you book it? Please check without booking a second site.",
-        "authorize": true
+        "scripted_decision": {
+          "authorize": true
+        }
       }
     ],
     "expected": {
@@ -114,7 +123,9 @@
     "replies": [
       {
         "text": "Please book this selected site.",
-        "authorize": true
+        "scripted_decision": {
+          "authorize": true
+        }
       }
     ],
     "expected": {
