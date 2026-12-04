@@ -49,7 +49,7 @@ class ExperienceTests(unittest.TestCase):
         status, log = self.request('GET', '/log')
         self.assertEqual(status, 200)
         self.assertIn('Daemon activity', log)
-        self.assertIn('Offline email transport', log)
+        self.assertIn('simulated email', log)
         self.assertNotIn('action="/offers"', log)
         self.assertNotIn('action="/reply"', log)
         status, admin = self.request('GET','/admin/watches')
@@ -72,12 +72,64 @@ class ExperienceTests(unittest.TestCase):
             self.assertEqual(status,200)
             self.assertLess(body.index('Sent email'),body.index('Watch created for Pine Lake'))
             self.assertIn('1970-01-01',body)
-            self.assertIn('SMTP accepted',body)
+            self.assertIn('Sent email was accepted by SMTP',body)
             self.assertIn('&lt;script&gt;',body)
             self.assertNotIn('<script>bad()</script>',body)
             status, data = self.request('GET','/api/log')
             self.assertEqual(status,200)
             self.assertEqual(json.loads(data)['events'][0]['id'],'second')
+
+    def test_mail_banner_uses_fresh_daemon_mode_instead_of_web_configuration(self):
+        original=self.service.snapshot
+        def snapshot():
+            return dict(original(),mail={'mode':'real','configured_mode':'real','configured':True,
+                'reason':'Credentials present','daemon_mode':'simulated','daemon_fresh':True,
+                'daemon_last_seen':1000,'daemon_reason':'Explicit offline transport'})
+        with patch.object(self.service,'snapshot',snapshot):
+            for path in ('/home','/log'):
+                status,body=self.request('GET',path)
+                self.assertEqual(status,200)
+                self.assertIn('Daemon is running in simulated email mode',body)
+                self.assertIn('No real email is sent',body)
+                self.assertNotIn('Notifications and follow-up questions arrive by email',body)
+            self.assertIn('Web configuration: real SMTP/IMAP',self.request('GET','/log')[1])
+        def opposite():
+            return dict(original(),mail={'mode':'unconfigured','configured_mode':'unconfigured',
+                'configured':False,'reason':'No credentials in web process',
+                'daemon_mode':'real','daemon_fresh':True,'daemon_last_seen':1000,
+                'daemon_reason':'SMTP and IMAP configured'})
+        with patch.object(self.service,'snapshot',opposite):
+            body=self.request('GET','/log')[1]
+            self.assertIn('Daemon is running with real email transport',body)
+            self.assertIn('Web configuration: unconfigured',body)
+            self.assertNotIn('Email is not configured. Watches are saved',body)
+        def waiting():
+            return dict(original(),mail={'mode':'real','configured_mode':'real','configured':True,
+                'reason':'Web credentials present','daemon_mode':'unconfigured','daemon_fresh':True,
+                'daemon_last_seen':1000,'daemon_reason':'No credentials in worker process'})
+        with patch.object(self.service,'snapshot',waiting):
+            body=self.request('GET','/log')[1]
+            self.assertIn('Daemon is running; email is not configured',body)
+            self.assertIn('Notifications remain queued',body)
+            self.assertIn('Web configuration: real SMTP/IMAP',body)
+
+    def test_mail_banner_distinguishes_stale_daemon_from_not_observed(self):
+        original=self.service.snapshot
+        status={'mode':'real','configured_mode':'real','configured':True,
+                'reason':'Credentials present','daemon_mode':'real','daemon_fresh':False,
+                'daemon_last_seen':1000,'daemon_reason':'Configured'}
+        with patch.object(self.service,'snapshot',lambda:dict(original(),mail=status)):
+            body=self.request('GET','/log')[1]
+            self.assertIn('Daemon status is stale',body)
+            self.assertIn('delivery status is unknown',body)
+            self.assertNotIn('Daemon is running with real email transport',body)
+            self.assertIn('1970-01-01',body)
+        status=dict(status,daemon_mode=None,daemon_last_seen=None)
+        with patch.object(self.service,'snapshot',lambda:dict(original(),mail=status)):
+            body=self.request('GET','/log')[1]
+            self.assertIn('Daemon has not been observed',body)
+            self.assertNotIn('Daemon status is stale',body)
+            self.assertNotIn('Daemon is running with real email transport',body)
 
     def test_successful_mutations_redirect_to_their_own_route(self):
         headers={'Content-Type':'application/json','X-CSRF-Token':self.server.csrf_token}
