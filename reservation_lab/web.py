@@ -212,13 +212,13 @@ def _profile(user, csrf, config, methods):
     if not user:
         return '<p>Sign in to view your profile.</p>'
     fields = (_input('name', 'Name', user['name'], extra='required maxlength="120" autocomplete="name"')
-        + _input('email', 'Google email', user['email'], 'email', 'readonly autocomplete="email" disabled')
+        + '<div><span class="muted small">Google email</span><p id="google-email">' + _e(user['email']) + '</p><small>Managed by your Google account</small></div>'
         + _input('phone', 'Phone', user.get('phone',''), 'tel', 'maxlength="40" autocomplete="tel"')
         + '<label>Address<textarea name="address" maxlength="1000" autocomplete="street-address">' + _e(user.get('address','')) + '</textarea></label>'
         + '<label>Other preferences<textarea name="preferences" maxlength="1000">' + _e(user.get('preferences','')) + '</textarea></label>'
         + _input('arrival_time', 'Preferred arrival time', user.get('arrival_time',''), 'time')
         + '<button>Save profile</button>')
-    contacts = '<p class="muted small">Google sign-in supplies your name and email. Phone and address need your permission and may not be available in your Google account.</p><button type="button" class="quiet" id="google-contact-import" data-google-sub="' + _e(user['google_sub']) + '">Import phone and address from Google</button>'
+    contacts = '<p class="muted small">Google sign-in supplies your name and email. Phone and address need your permission and may not be available in your Google account.</p><button type="button" class="quiet" id="google-contact-import" data-google-sub="' + _e(user['google_sub']) + '">Import phone and address from Google</button><p id="google-contact-status" role="status" aria-live="polite"></p>'
     saved = ''.join('<li>Apple Pay · ' + _e(method['brand'].title()) + ' ending ' + _e(method['last4']) + ' · expires '
         + _e(method['exp_month']) + '/' + _e(method['exp_year']) + '</li>' for method in methods)
     payment = '<p>No payment methods saved yet.</p>' if not saved else '<ul class="payment-methods">' + saved + '</ul>'
@@ -451,8 +451,8 @@ def make_server(service, host='127.0.0.1', port=8000):
                     self.redirect('/profile')
                     return
                 if self.path == '/profile/google':
-                    self.only(data, {'access_token'})
-                    details = self.server.accounts.import_google(self.user, data.get('access_token'))
+                    self.only(data, {'access_token','fields'})
+                    details = self.server.accounts.import_google(self.user, data.get('access_token'), data.get('fields'))
                     self.send(200, json.dumps({'imported':bool(details), 'details':details}), 'application/json')
                     return
                 if self.path == '/profile/payment/setup':

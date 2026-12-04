@@ -289,5 +289,28 @@ class AccountTests(unittest.TestCase):
             thread.join()
 
 
+    def test_google_email_is_displayed_without_an_editable_form_control(self):
+        self.login()
+        body = self.request('GET','/profile')[1]
+        self.assertIn('id="google-email"',body)
+        self.assertNotIn('name="email"',body)
+        self.assertIn('Managed by your Google account',body)
+        self.assertIn('id="google-contact-status"',body)
+
+
+    def test_google_contacts_request_only_the_granted_fields(self):
+        self.login()
+        with patch('reservation_lab.accounts.google_json',side_effect=[{'sub':CLAIMS['sub']},
+            {'phoneNumbers':[{'value':'+15551234567'}]}]) as google:
+            result = self.request('POST','/profile/google',{'access_token':'short-lived','fields':['phone']})
+        self.assertEqual(result[0],200)
+        self.assertEqual(json.loads(result[1])['details'],{'phone':'+15551234567'})
+        self.assertIn('personFields=phoneNumbers',google.call_args.args[0])
+        self.assertNotIn('addresses',google.call_args.args[0])
+        for fields in ([],['email'],['phone','phone'],'phone'):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.request('POST','/profile/google',{'access_token':'short-lived','fields':fields})[0],400)
+
+
 if __name__ == '__main__':
     unittest.main()
