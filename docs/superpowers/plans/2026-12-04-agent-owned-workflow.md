@@ -25,8 +25,8 @@
 
 ## Execution
 
-- [ ] Runtime worker: remove automatic result/profile/opening prose and status-driven conversation choices; implement model-selected outcomes, prompt loading and explicit finish. Return booking results to the model. Add meaningful tests for no-model/error/budget silence, result continuation, prompt replay, supersession and booking safety.
-- [ ] Prompt worker: replace eager prompt composition with primary-only entry and demand-loaded stage bundles; document stage interpretation, every tool's contract, and at least three examples per guide. Test allowlists, packaged resources and request wiring.
-- [ ] Adapter/eval worker: expose canonical schemas, preserve navigation tool continuations, and report entry/opened-prompt configuration. Bootstrap notifications using the real agent in real evals; retain explicit offline fixtures only in scripted runs. Grade observable state/messages/actions without leaking expectations.
-- [ ] Primary integration: review all changes, resolve cross-task contracts, run software checks and fresh real-model evaluations with simulated email only. Preserve actual failures in reports.
-- [ ] Deploy: integrate with current main without overwriting unrelated changes, restart the existing local app/worker with the same database, and verify health and recoverable state.
+- [x] Runtime worker: remove automatic result/profile/opening prose and status-driven conversation choices; implement model-selected outcomes, prompt loading and explicit finish. Return booking results to the model. Add meaningful tests for no-model/error/budget silence, result continuation, prompt replay, supersession and booking safety.
+- [x] Prompt worker: replace eager prompt composition with primary-only entry and demand-loaded stage bundles; document stage interpretation, every tool's contract, and at least three examples per guide. Test allowlists, packaged resources and request wiring.
+- [x] Adapter/eval worker: expose canonical schemas, preserve navigation tool continuations, and report entry/opened-prompt configuration. Bootstrap notifications using the real agent in real evals; retain explicit offline fixtures only in scripted runs. Grade observable state/messages/actions without leaking expectations.
+- [x] Primary integration: review all changes, resolve cross-task contracts, run software checks and fresh real-model evaluations with simulated email only. Preserve actual failures in reports.
+- [x] Deploy: integrate with current main without overwriting unrelated changes, restart the existing local app/worker with the same database, and verify health and recoverable state.
