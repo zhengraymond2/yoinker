@@ -35,12 +35,58 @@ class ExperienceTests(unittest.TestCase):
         conn.close()
         return result
 
-    def test_home_shows_simulation_and_queued_delivery_distinction(self):
-        status, body = self.request('GET', '/')
+    def test_routes_separate_watch_registration_from_daemon_controls(self):
+        self.assertEqual(self.request('GET', '/')[0], 303)
+        status, home = self.request('GET', '/home')
         self.assertEqual(status, 200)
-        self.assertIn('Simulated provider', body)
-        self.assertIn('Queued', body)
-        self.assertIn('Delivered', body)
+        self.assertIn('Create a reservation watch', home)
+        self.assertIn('rwen6228@gmail.com', home)
+        self.assertNotIn('sam@example.test', home)
+        self.assertNotIn('Local inbox', home)
+        self.assertNotIn('action="/reply"', home)
+        self.assertNotIn('action="/offers"', home)
+        status, log = self.request('GET', '/log')
+        self.assertEqual(status, 200)
+        self.assertIn('Daemon activity', log)
+        self.assertIn('Email is not configured', log)
+        self.assertIn('action="/offers"', log)
+        self.assertNotIn('action="/reply"', log)
+
+    def test_log_events_are_readable_recent_first_and_escaped(self):
+        original = self.service.snapshot
+        def snapshot():
+            return dict(original(), daemon_logs=[
+                {'id':'first','kind':'watch_created','message':'Watch created for Pine Lake',
+                 'created_at':1000,'details':{'watch_id':'w1'}},
+                {'id':'second','kind':'email_sent','message':'Sent email <script>bad()</script>',
+                 'created_at':1001,'details':{'message_id':'m1'}}],
+                mail={'mode':'real','configured':True,'reason':'SMTP and IMAP configured'})
+        with patch.object(self.service,'snapshot',snapshot):
+            status, body = self.request('GET','/log')
+            self.assertEqual(status,200)
+            self.assertLess(body.index('Sent email'),body.index('Watch created for Pine Lake'))
+            self.assertIn('1970-01-01',body)
+            self.assertIn('SMTP accepted',body)
+            self.assertIn('&lt;script&gt;',body)
+            self.assertNotIn('<script>bad()</script>',body)
+            status, data = self.request('GET','/api/log')
+            self.assertEqual(status,200)
+            self.assertEqual(json.loads(data)['events'][0]['id'],'second')
+
+    def test_successful_mutations_redirect_to_their_own_route(self):
+        headers={'Content-Type':'application/json','X-CSRF-Token':self.server.csrf_token}
+        watch={'location':'Lake','start_date':'2030-06-01','end_date':'2030-06-02',
+               'group_size':2,'client':{'email':'learner@example.test'}}
+        conn=http.client.HTTPConnection('127.0.0.1',self.server.server_port)
+        conn.request('POST','/watches',json.dumps(watch),headers)
+        response=conn.getresponse()
+        self.assertEqual((response.status,response.getheader('Location')),(303,'/home'))
+        response.read();conn.close()
+        conn=http.client.HTTPConnection('127.0.0.1',self.server.server_port)
+        conn.request('POST','/offers',json.dumps({k:v for k,v in watch.items() if k in {'location','start_date','end_date'}}),headers)
+        response=conn.getresponse()
+        self.assertEqual((response.status,response.getheader('Location')),(303,'/log'))
+        response.read();conn.close()
 
     def test_json_rejects_wrong_type_and_unknown_fields(self):
         headers = {'Content-Type':'application/json', 'X-CSRF-Token':self.server.csrf_token}
@@ -79,7 +125,7 @@ class ExperienceTests(unittest.TestCase):
         self.service.create_watch({'location':'<script>alert(1)</script>', 'start_date':'2030-06-01',
             'end_date':'2030-06-02','group_size':2,'vehicle_type':'tent','vehicle_length':0,
             'client':{'name':'Learner','email':'learner@example.test'}})
-        _, body = self.request('GET', '/')
+        _, body = self.request('GET', '/home')
         self.assertNotIn('<script>alert(1)</script>', body)
         self.assertIn('&lt;script&gt;', body)
 
@@ -162,7 +208,7 @@ class ExperienceTests(unittest.TestCase):
                    'X-CSRF-Token':self.server.csrf_token,'Content-Type':'application/json'}
         self.assertEqual(self.request('POST','/reset','{"confirm":true}',headers)[0],403)
         trusted = {'Host':f'localhost:{self.server.server_port}'}
-        self.assertEqual(self.request('GET','/',headers=trusted)[0],200)
+        self.assertEqual(self.request('GET','/home',headers=trusted)[0],200)
 
     def test_scripted_runtime_context_excludes_private_expectations(self):
         from reservation_lab.agent import ScriptedModel
