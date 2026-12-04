@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import time
 
-from .agent import Agent
-from .mail import MailUnavailable
+from ..agent import Agent
+from ..clients.mail import MailUnavailable
 
 
 class Worker:
@@ -17,16 +17,29 @@ class Worker:
     def __init__(self, service, model=None, tool_budget=8):
         if isinstance(tool_budget, bool) or not isinstance(tool_budget, int) or not 1 <= tool_budget <= 100:
             raise ValueError('tool_budget must be an integer from 1 through 100')
-        self.service, self.model, self.tool_budget = service, model, tool_budget
-        self._next_mail_poll=0
+        self.service = service
+        self.model = model
+        self.tool_budget = tool_budget
+        self.model_kind = getattr(model, 'configuration', {}).get(
+            'kind', 'unconfigured' if model is None else 'custom_model')
+        self._next_mail_poll = 0
         self._heartbeat()
-        service.store.log('worker_started','Reservation daemon started',{'mail_mode':service.mail_status['mode'],'model_kind':getattr(model,'configuration',{}).get('kind','unconfigured' if model is None else 'custom_model')})
+        service.store.log('worker_started', 'Reservation daemon started', {
+            'mail_mode': service.mail_status['mode'], 'model_kind': self.model_kind})
         if not service.mail_status['configured']:
             service.store.log('mail_unconfigured','Email credentials missing; messages remain queued',key='mail-unconfigured')
 
     def _heartbeat(self):
-        self.service.store.put('app_meta',{'id':'daemon_runtime','mail_mode':self.service.mail_status['mode'],
-            'mail_reason':self.service.mail_status['reason'],'mail_from':getattr(getattr(self.service.mail_transport,'settings',None),'mail_from',''),'model_kind':getattr(self.model,'configuration',{}).get('kind','unconfigured' if self.model is None else 'custom_model'),'last_seen':self.service.store.clock()})
+        mail = self.service.mail_status
+        settings = getattr(self.service.mail_transport, 'settings', None)
+        self.service.store.put('app_meta', {
+            'id': 'daemon_runtime',
+            'mail_mode': mail['mode'],
+            'mail_reason': mail['reason'],
+            'mail_from': getattr(settings, 'mail_from', ''),
+            'model_kind': self.model_kind,
+            'last_seen': self.service.store.clock(),
+        })
 
     def tick(self) -> bool:
         """Poll active watches then process one leased job; return whether work ran.
@@ -55,7 +68,7 @@ class Worker:
             elif job['kind'] == 'agent_episode':
                 payload = job['payload']
                 Agent(store, self.service.provider, self.model, self.tool_budget).run(
-                    payload['conversation_id'], payload.get('event_id') or job.get('event_id') or self._event_id(job))
+                    payload['conversation_id'], self._event_id(job['id']))
             else:
                 raise ValueError('Unknown job kind: '+job['kind'])
             store.finish(job['id'])
@@ -67,9 +80,9 @@ class Worker:
         self._heartbeat()
         return True
 
-    def _event_id(self, job):
+    def _event_id(self, job_id):
         for event in self.service.store.events():
-            if event.get('job_id') == job['id'] or event.get('key') == job.get('key'):
+            if event['job_id'] == job_id:
                 return event['id']
         raise ValueError('Agent job has no durable event')
 

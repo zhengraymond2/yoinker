@@ -12,7 +12,7 @@ import sqlite3
 import time
 import uuid
 
-from .domain import clean_text
+from ..domain import clean_text
 
 RECORD_TABLES = ('watches', 'offers', 'clients', 'conversations', 'messages', 'attempts', 'traces', 'episodes',
                  'daemon_logs', 'mail_receipts', 'mail_cursors', 'app_meta')
@@ -163,7 +163,7 @@ class Store:
             if not row:
                 return None
             conn.execute("UPDATE jobs SET state='running',attempts=attempts+1,lease_until=? WHERE id=?", (now+lease_seconds,row['id']))
-            return self._job(conn.execute('SELECT * FROM jobs WHERE id=?', (row['id'],)).fetchone())
+            return self._work_record(conn.execute('SELECT * FROM jobs WHERE id=?', (row['id'],)).fetchone())
 
     def finish(self, job_id, conn=None):
         """Mark a job done, optionally atomically with application updates."""
@@ -178,7 +178,7 @@ class Store:
             conn.execute("UPDATE jobs SET state='queued',lease_until=NULL,available_at=?,error=? WHERE id=?", (self.clock()+delay,str(error)[:2000],job_id))
 
     @staticmethod
-    def _job(row):
+    def _work_record(row):
         result = dict(row)
         result['key'] = result.pop('dedupe_key')
         result['payload'] = json.loads(result['payload'])
@@ -187,7 +187,7 @@ class Store:
     def jobs(self):
         """Return durable queue records, including delivered/completed history."""
         with self.transaction() as conn:
-            return [self._job(row) for row in conn.execute('SELECT * FROM jobs ORDER BY created_at,rowid')]
+            return [self._work_record(row) for row in conn.execute('SELECT * FROM jobs ORDER BY created_at,rowid')]
 
     def event(self, kind, payload, key, conn=None):
         """Record and queue an event atomically; duplicate keys return the original.
@@ -200,26 +200,19 @@ class Store:
         with self._using(conn) as connection:
             old = connection.execute('SELECT * FROM events WHERE dedupe_key=?', (key,)).fetchone()
             if old:
-                return self._event(old)
+                return self._work_record(old)
             job_key = f'event:{key}'
             if connection.execute('SELECT 1 FROM jobs WHERE dedupe_key=?', (job_key,)).fetchone():
                 raise ValueError('event job key conflicts with existing work')
             event_id = uuid.uuid4().hex
             job_id = self.enqueue(kind, payload, job_key, connection)
             connection.execute('INSERT INTO events(id,kind,payload,dedupe_key,created_at,job_id) VALUES (?,?,?,?,?,?)', (event_id,kind,json.dumps(payload, allow_nan=False),key,self.clock(),job_id))
-            return self._event(connection.execute('SELECT * FROM events WHERE id=?', (event_id,)).fetchone())
-
-    @staticmethod
-    def _event(row):
-        result = dict(row)
-        result['key'] = result.pop('dedupe_key')
-        result['payload'] = json.loads(result['payload'])
-        return result
+            return self._work_record(connection.execute('SELECT * FROM events WHERE id=?', (event_id,)).fetchone())
 
     def events(self):
         """Return immutable application event history in insertion order."""
         with self.transaction() as conn:
-            return [self._event(row) for row in conn.execute('SELECT * FROM events ORDER BY created_at,rowid')]
+            return [self._work_record(row) for row in conn.execute('SELECT * FROM events ORDER BY created_at,rowid')]
 
     def log(self, kind, message, details=None, conn=None, key=None):
         """Persist one daemon activity record, optionally with application state.

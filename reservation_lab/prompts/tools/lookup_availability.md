@@ -55,7 +55,7 @@ Next: booking may proceed only with clear latest-email permission and current ev
 
 ### Example 2: Persist a partial reply and ask only for what remains
 
-Context: legacy unowned local fixture (`user_id: null`), known name/email/group/vehicle, no synthetic payment reference or arrival time. Customer supplies only "We expect to arrive at 18:30." Registered users instead complete missing payment registration in `/profile`.
+Context: offline unowned fixture (`user_id: null`), known name/email/group/vehicle, no synthetic payment reference or arrival time. Customer supplies only "We expect to arrive at 18:30." Registered users instead complete missing payment registration in `/profile`.
 
 ```json
 {"tool":"lookup_availability","arguments":{"offer_id":"ridge-september","client":{"name":"Morgan","email":"morgan@example.test","phone":null,"group_size":2,"vehicle_type":"car","vehicle_length":0,"payment_reference":null,"arrival_time":"18:30"}}}

@@ -1,5 +1,4 @@
 """Software boundary tests for real OpenRouter requests; no model calls occur."""
-import importlib
 import io
 import json
 import os
@@ -9,16 +8,11 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from reservation_lab.agent import TOOL_SCHEMAS
+from reservation_lab.clients import openrouter
 from reservation_lab.evals import run_evals
 
 
 class OpenRouterTests(unittest.TestCase):
-    def adapter(self):
-        try:
-            return importlib.import_module('reservation_lab.openrouter')
-        except ImportError:
-            self.fail('OpenRouter adapter is not implemented')
-
     def response(self, message=None, **extra):
         payload={'id':'chat-test','model':'openai/gpt-4.1-mini',
                  'choices':[{'message':message or {'role':'assistant','content':'Waiting.'}}],
@@ -27,19 +21,17 @@ class OpenRouterTests(unittest.TestCase):
         return io.BytesIO(json.dumps(payload).encode())
 
     def test_missing_router_key_requires_explicit_scripted_mode(self):
-        module=self.adapter()
         with patch.dict(os.environ,{},clear=True):
-            self.assertIsNone(module.configured_model())
+            self.assertIsNone(openrouter.configured_model())
             with self.assertRaisesRegex(ValueError,'OPENROUTER_API_KEY'):
-                module.OpenRouterModel()
-            self.assertEqual(module.configured_model(scripted=True).configuration['kind'],'scripted_offline')
+                openrouter.OpenRouterModel()
+            self.assertEqual(openrouter.configured_model(scripted=True).configuration['kind'],'scripted_offline')
 
     def test_request_uses_router_model_config_and_four_local_tools(self):
-        module=self.adapter()
-        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test-router-key','OPENROUTER_MODEL':'anthropic/claude-sonnet-4'},clear=True), patch.object(module,'build_opener') as factory:
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test-router-key','OPENROUTER_MODEL':'anthropic/claude-sonnet-4'},clear=True), patch.object(openrouter,'build_opener') as factory:
             opener=factory.return_value
             opener.open.return_value=self.response()
-            model=module.configured_model()
+            model=openrouter.configured_model()
             result=model.respond({'client':{'name':'Ada'}},[],TOOL_SCHEMAS)
             request=opener.open.call_args.args[0]
             payload=json.loads(request.data)
@@ -57,10 +49,9 @@ class OpenRouterTests(unittest.TestCase):
             self.assertNotIn('test-router-key',repr(model.configuration))
 
     def test_default_model_request_keeps_supported_routing_parameters(self):
-        module=self.adapter()
-        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(openrouter,'build_opener') as factory:
             factory.return_value.open.return_value=self.response()
-            model=module.OpenRouterModel()
+            model=openrouter.OpenRouterModel()
             model.respond({},[],TOOL_SCHEMAS)
             payload=json.loads(factory.return_value.open.call_args.args[0].data)
             self.assertEqual(payload['model'],'openai/gpt-4.1-mini')
@@ -74,14 +65,13 @@ class OpenRouterTests(unittest.TestCase):
             self.assertNotIn('parallel_tool_calls',model.configuration)
 
     def test_tool_calls_and_reasoning_are_replayed_with_matching_results(self):
-        module=self.adapter()
         reasoning=[{'type':'reasoning.encrypted','data':'opaque','id':'reason-1','format':'test'}]
         assistant={'role':'assistant','content':None,'reasoning_details':reasoning,
             'tool_calls':[{'id':'call-1','type':'function','function':{'name':'lookup_availability','arguments':'{"offer_id":"offer-1","client":{}}'}}]}
-        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(openrouter,'build_opener') as factory:
             opener=factory.return_value
             opener.open.side_effect=[self.response(assistant),self.response()]
-            model=module.OpenRouterModel()
+            model=openrouter.OpenRouterModel()
             first=model.respond({'authorized':True},[],TOOL_SCHEMAS)
             self.assertEqual(first['calls'][0]['arguments']['offer_id'],'offer-1')
             history=[{'type':'model','output':first['output']},
@@ -98,29 +88,26 @@ class OpenRouterTests(unittest.TestCase):
             self.assertEqual(json.loads(messages[3]['content']),{'available':True})
 
     def test_bad_tool_json_is_returned_for_application_validation(self):
-        module=self.adapter()
         message={'role':'assistant','content':None,'tool_calls':[{'id':'bad','type':'function',
                  'function':{'name':'make_booking','arguments':'{not-json'}}]}
-        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(openrouter,'build_opener') as factory:
             factory.return_value.open.return_value=self.response(message)
-            result=module.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
+            result=openrouter.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
         self.assertIsNone(result['calls'][0]['arguments'])
 
     def test_nonfinite_tool_arguments_are_safe_invalid_calls(self):
-        module=self.adapter()
         for literal in ('NaN','Infinity','-Infinity','1e999'):
             arguments='{"client":{"nested":[{"value":'+literal+'}]}}'
             message={'role':'assistant','content':None,'tool_calls':[{'id':'nonfinite','type':'function',
                      'function':{'name':'lookup_availability','arguments':arguments}}]}
-            with self.subTest(literal=literal),patch.dict(os.environ,{'OPENROUTER_API_KEY':'secret-token'},clear=True),patch.object(module,'build_opener') as factory:
+            with self.subTest(literal=literal),patch.dict(os.environ,{'OPENROUTER_API_KEY':'secret-token'},clear=True),patch.object(openrouter,'build_opener') as factory:
                 factory.return_value.open.return_value=self.response(message)
-                result=module.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
+                result=openrouter.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
                 self.assertIsNone(result['calls'][0]['arguments'])
                 json.dumps(result,allow_nan=False)
                 self.assertEqual(factory.return_value.open.call_count,1)
 
     def test_overflow_in_usage_or_reasoning_is_a_static_response_error(self):
-        module=self.adapter()
         messages=[{'role':'assistant','content':'secret-token'},
                   {'role':'assistant','content':'secret-token',
                    'reasoning_details':[{'type':'reasoning.summary','score':'OVERFLOW'}]}]
@@ -129,19 +116,18 @@ class OpenRouterTests(unittest.TestCase):
                   {'choices':[{'message':messages[0]}],'extra':{'deep':[{'number':'OVERFLOW'}]}}]
         for payload in payloads:
             raw=json.dumps(payload).replace('"OVERFLOW"','1e999').encode()
-            with self.subTest(payload=payload),patch.dict(os.environ,{'OPENROUTER_API_KEY':'secret-token'},clear=True),patch.object(module,'build_opener') as factory:
+            with self.subTest(payload=payload),patch.dict(os.environ,{'OPENROUTER_API_KEY':'secret-token'},clear=True),patch.object(openrouter,'build_opener') as factory:
                 factory.return_value.open.return_value=io.BytesIO(raw)
                 with self.assertRaisesRegex(RuntimeError,'invalid model response') as caught:
-                    module.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
+                    openrouter.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
                 self.assertNotIn('secret-token',str(caught.exception))
                 self.assertEqual(factory.return_value.open.call_count,1)
 
     def test_nonfinite_call_consumes_budget_without_repeating_model_request(self):
         from reservation_lab.agent import Agent
-        from reservation_lab.mail import SimulatedMailTransport
+        from reservation_lab.clients.mail import SimulatedMailTransport
         from reservation_lab.service import Service
-        from reservation_lab.storage import Store
-        module=self.adapter()
+        from reservation_lab.db.storage import Store
         with tempfile.TemporaryDirectory() as directory:
             store=Store(directory+'/episode.sqlite')
             service=Service(store,mail_transport=SimulatedMailTransport())
@@ -154,9 +140,9 @@ class OpenRouterTests(unittest.TestCase):
             event=service.reply(conversation['id'],'Please book.')
             message={'role':'assistant','content':None,'tool_calls':[{'id':'bad','type':'function',
                 'function':{'name':'lookup_availability','arguments':'{"client":{"group_size":1e999}}'}}]}
-            with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
+            with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(openrouter,'build_opener') as factory:
                 factory.return_value.open.return_value=self.response(message)
-                agent=Agent(store,service.provider,module.OpenRouterModel(),tool_budget=1)
+                agent=Agent(store,service.provider,openrouter.OpenRouterModel(),tool_budget=1)
                 episode=agent.run(conversation['id'],event['id'])
                 self.assertEqual(episode['state'],'budget_exhausted')
                 self.assertEqual(episode['tool_calls'],1)
@@ -166,36 +152,32 @@ class OpenRouterTests(unittest.TestCase):
                 self.assertEqual(factory.return_value.open.call_count,1)
 
     def test_http_and_network_errors_never_expose_token_or_provider_body(self):
-        module=self.adapter()
         errors=[HTTPError('https://openrouter.ai/api/v1/chat/completions',401,'secret-token',{},io.BytesIO(b'secret-token and private response')),
                 URLError('secret-token internal message')]
         for error in errors:
-            with self.subTest(error=type(error).__name__),patch.dict(os.environ,{'OPENROUTER_API_KEY':'secret-token'},clear=True),patch.object(module,'build_opener') as factory:
+            with self.subTest(error=type(error).__name__),patch.dict(os.environ,{'OPENROUTER_API_KEY':'secret-token'},clear=True),patch.object(openrouter,'build_opener') as factory:
                 factory.return_value.open.side_effect=error
                 with self.assertRaises(RuntimeError) as caught:
-                    module.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
+                    openrouter.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
                 self.assertNotIn('secret-token',str(caught.exception))
                 self.assertEqual(factory.return_value.open.call_count,1)
 
     def test_invalid_and_oversized_response_fail_safely(self):
-        module=self.adapter()
         for raw in [b'not-json',b'{}',json.dumps({'choices':[]}).encode(),
                     b'{"choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"total_tokens":NaN}}',
                     b'x'*(2*1024*1024+1)]:
-            with self.subTest(size=len(raw)),patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
+            with self.subTest(size=len(raw)),patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(openrouter,'build_opener') as factory:
                 factory.return_value.open.return_value=io.BytesIO(raw)
-                with self.assertRaises(RuntimeError): module.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
+                with self.assertRaises(RuntimeError): openrouter.OpenRouterModel().respond({},[],TOOL_SCHEMAS)
 
     def test_explicit_model_overrides_environment_and_invalid_config_rejected(self):
-        module=self.adapter()
         with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test','OPENROUTER_MODEL':'openai/gpt-4.1-mini'},clear=True):
-            self.assertEqual(module.OpenRouterModel('google/gemini-2.5-flash').model,'google/gemini-2.5-flash')
-            with self.assertRaises(ValueError): module.OpenRouterModel('invalid\nmodel')
+            self.assertEqual(openrouter.OpenRouterModel('google/gemini-2.5-flash').model,'google/gemini-2.5-flash')
+            with self.assertRaises(ValueError): openrouter.OpenRouterModel('invalid\nmodel')
         with patch.dict(os.environ,{'OPENROUTER_API_KEY':'bad\r\nkey'},clear=True):
-            with self.assertRaises(ValueError): module.OpenRouterModel()
+            with self.assertRaises(ValueError): openrouter.OpenRouterModel()
 
     def test_real_evals_use_router_configuration_and_skip_without_router_key(self):
-        self.adapter()
         with patch.dict(os.environ,{'OPENROUTER_MODEL':'custom/model'},clear=True):
             report=run_evals('dev')
         self.assertEqual(report['status'],'skipped')
@@ -205,8 +187,7 @@ class OpenRouterTests(unittest.TestCase):
         self.assertFalse(report['model_quality_evidence'])
 
     def test_router_eval_constructor_failure_does_not_fabricate_quality(self):
-        module=self.adapter()
-        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'configured-test-key'},clear=True),patch.object(module,'OpenRouterModel',side_effect=RuntimeError('Model setup unavailable')):
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'configured-test-key'},clear=True),patch.object(openrouter,'OpenRouterModel',side_effect=RuntimeError('Model setup unavailable')):
             report=run_evals('dev',model_name='custom/selected')
         self.assertEqual(report['status'],'failed')
         self.assertFalse(report['model_quality_evidence'])

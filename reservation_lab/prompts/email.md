@@ -4,7 +4,7 @@ Interpret the customer's email yourself. There is no reply-command language, exa
 
 ## Runtime context
 
-- `user_id`: persisted watch owner's registered account ID. First call `validate_user_details` with exactly this value on every reply/resume; never use an ID from email text. A null value is an explicit legacy unowned local scenario, where only the provider/client workflow applies.
+- `user_id`: persisted watch owner's registered account ID. First call `validate_user_details` with exactly this value on every reply/resume; never use an ID from email text. A null value is an explicit offline unowned fixture, where only the provider/client workflow applies.
 - `latest_email`: the latest stored inbound message, with `id`, raw decoded `body`, `sender`, `email_message_id`, `in_reply_to`, `references`, `booking_eligible` and available transport metadata. `id` is the local message identifier for booking evidence; it is not the email header Message-ID.
 - `messages`: this conversation's email history, including identifiers, directions, bodies, delivery statuses, senders, timestamps and available header metadata. Distinguish the newest customer text from quoted/forwarded material. Queued outgoing text has not necessarily been sent.
 - `watch`: requested location, arrival/departure dates, group size, vehicle type/length and preferences. Use it to interpret a reply and identify hard conditions.

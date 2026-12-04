@@ -10,7 +10,7 @@ import uuid
 
 from .domain import clean_text, validate_client, validate_watch
 from .provider import FakeReservationClient
-from .mail import DeliveryFailed, DeliveryUnknown, MailUnavailable
+from .clients.mail import DeliveryFailed, MailUnavailable
 from .validators import validate_user_details, user_details_message
 
 
@@ -64,8 +64,6 @@ class Service:
         """
         validated = validate_watch(data)
         client = {'id': new_id(), 'version': 1, 'details': validated.pop('client', {})}
-        for field in ('group_size', 'vehicle_type', 'vehicle_length'):
-            client['details'][field] = validated[field]
         watch = dict(validated, id=new_id(), client_id=client['id'], state='active', created_at=self.store.clock())
         if user_id is not None:
             watch['user_id'] = user_id
@@ -102,7 +100,7 @@ class Service:
                    'email_message_id':'<'+new_id()+'@reservation-lab.local>'}
         self.store.put('messages', message, conn)
         self.store.enqueue('deliver_message', {'message_id':message['id']}, message['dedupe_key'], conn)
-        self.store.log('email_queued','Profile details reminder queued',
+        self.store.log('email_queued','Outgoing email queued; waiting to be sent',
                        {'message_id':message['id'],'watch_id':watch['id']},conn,key='email-queued:'+message['id'])
 
     def delete_watch(self, watch_id: str) -> dict:
@@ -132,36 +130,16 @@ class Service:
         settings = getattr(self.mail_transport, 'settings', None)
         return getattr(settings, 'mail_from', '') or (self.store.get('app_meta','daemon_runtime',conn) or {}).get('mail_from','')
 
-    def _conversation_subject(self, conn, conversation):
-        """Keep one subject per opening, retaining subjects of existing chains."""
-        if conversation.get('email_subject'):
-            return conversation['email_subject']
-        sent = [m for m in self.store.list('messages', conn)
-                if m.get('conversation_id') == conversation['id'] and m['direction'] == 'outbound'
-                and m['status'] in {'sent', 'delivered', 'sending', 'delivery_unknown'}]
-        if sent:
-            subject = sent[0].get('sent_subject') or sent[0]['subject']
-        else:
-            conversations = self.store.list('conversations', conn)
-            number = next(i for i, c in enumerate(conversations, 1) if c['id'] == conversation['id'])
-            watch = self.store.get('watches', conversation['watch_id'], conn)
-            location = ' '.join(watch['location'].split())[:140]
-            subject = f'Reservation at {location} — opening {number}'
-        conversation['email_subject'] = subject
-        self.store.put('conversations', conversation, conn)
-        return subject
-
     def _queue_message(self, conn, conversation_id, body, key):
         # Stable key also protects message insertion on repeated worker delivery.
         for existing in self.store.list('messages', conn):
             if existing.get('dedupe_key') == key:
                 return existing
         conversation=self.store.get('conversations',conversation_id,conn)
-        watch=self.store.get('watches',conversation['watch_id'],conn)
         client=self.store.get('clients',conversation['client_id'],conn)
         message = {'id': new_id(), 'conversation_id': conversation_id, 'direction': 'outbound',
                    'to':client['details'].get('email',''), 'sender':self._mailbox(conn),
-                   'subject':self._conversation_subject(conn, conversation),
+                   'subject':conversation['email_subject'],
                    'body': body, 'status': 'queued', 'created_at': self.store.clock(), 'dedupe_key': key,
                    'email_message_id': '<'+new_id()+'@reservation-lab.local>'}
         self.store.put('messages', message, conn)
@@ -186,13 +164,16 @@ class Service:
                     current = self.store.get('watches', watch['id'], conn)
                     if current['state'] != 'active':
                         break
+                    conversations = self.store.list('conversations', conn)
                     if any(c['watch_id'] == watch['id'] and c['offer_id'] == offer['id']
-                           for c in self.store.list('conversations', conn)):
+                           for c in conversations):
                         continue
                     safe_offer = {k:v for k,v in offer.items() if k not in {'scenario', 'lookups', 'lookup_count'}}
                     self.store.put('offers', safe_offer, conn)
+                    location = ' '.join(current['location'].split())
                     conversation = {'id': new_id(), 'watch_id': watch['id'], 'offer_id': offer['id'],
                                     'client_id': watch['client_id'], 'state': 'notified',
+                                    'email_subject': f'Reservation at {location} — opening {len(conversations) + 1}',
                                     'created_at': self.store.clock()}
                     self.store.put('conversations', conversation, conn)
                     self._queue_message(conn, conversation['id'],
@@ -252,7 +233,7 @@ class Service:
             if not recipient: raise ValueError('Watch email is required for delivery')
             prior=[m for m in self.store.list('messages',conn) if conversation and m['conversation_id']==conversation['id']
                    and m['id']!=message_id and m.get('email_message_id') and m['status'] in {'sent','delivered','received'}]
-            subject=self._conversation_subject(conn, conversation) if conversation else message['subject']
+            subject=conversation['email_subject'] if conversation else message['subject']
             message.pop('in_reply_to', None)
             message.pop('references', None)
             message.update(status='sending',to=recipient,sender=self._mailbox(conn),transport=self.mail_status['mode'],send_started_at=self.store.clock())
@@ -476,21 +457,10 @@ class Service:
             daemon_fresh=runtime.get('last_seen') is not None and 0<=self.store.clock()-runtime['last_seen']<=600)
         logs=self.store.logs()
         messages={message['id']:message for message in result['messages']}
-        events={event['id']:event for event in self.store.events()}
         for entry in logs:
             if entry['kind'] not in EMAIL_LOG_KINDS: continue
             details=entry.get('details',{})
-            linked_event=events.get(details.get('event_id'),{})
-            if entry['kind']=='email_received':
-                entry['message']='Incoming email fetched from mailbox'
-                if linked_event.get('kind')=='agent_episode':
-                    entry['message']+='; waiting for agent processing'
-            elif entry['kind']=='email_queued':
-                entry['message']='Outgoing email queued; waiting to be sent'
-            message_id=details.get('message_id')
-            if not message_id and entry['kind']=='email_received':
-                message_id=linked_event.get('payload',{}).get('message_id')
-            message=messages.get(message_id)
+            message=messages.get(details.get('message_id'))
             if not message: continue
             kind=entry['kind']
             # The event's stage is historical, not the message's later status.

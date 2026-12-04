@@ -14,7 +14,8 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .agent import DIRECTIVE, PROMPT_VERSION, ScriptedModel
+from ..agent import ScriptedModel
+from ..prompting import DIRECTIVE, PROMPT_VERSION
 
 ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions'
 DEFAULT_MODEL = 'openai/gpt-4.1-mini'
