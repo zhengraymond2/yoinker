@@ -1,0 +1,140 @@
+"""Software contract checks; these do not evaluate an LLM."""
+import tempfile
+import unittest
+from pathlib import Path
+
+from reservation_lab.domain import validate_watch, validate_offer, validate_client
+from reservation_lab.storage import Store
+from reservation_lab.provider import FakeReservationClient, ReservationClient
+
+
+class FoundationTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.now = 1000.0
+        self.store = Store(Path(self.directory.name) / 'lab.sqlite', clock=lambda: self.now)
+        self.provider = FakeReservationClient(self.store)
+        self.offer_data = dict(location='Pine Cove', start_date='2027-01-01', end_date='2027-01-03')
+        self.client = dict(name='Ada', email='ada@example.test', group_size=2, vehicle_type='car', vehicle_length=4, payment_reference='test_ok')
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_watch_validation(self):
+        data = dict(self.offer_data, group_size=2, vehicle_type='car', vehicle_length=4, client={'name': ' Ada '})
+        self.assertEqual(validate_watch(data)['client']['name'], 'Ada')
+        for update in [{'group_size': True}, {'group_size': 0}, {'vehicle_length': 90}, {'start_date': 'yesterday'}, {'end_date': '2026-01-01'}, {'unknown': 'x'}, {'location': '\x00oops'}]:
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                validate_watch(dict(data, **update))
+        for data in [{'payment_reference':'4111111111111111'}, {'credit_card':'x'}, {'email':'not-an-email'}, {'group_size':'two'}, {'name':'x'*121}]:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                validate_client(data, partial=True)
+
+    def test_offer_validation_rejects_invented_fields_and_invalid_constraints(self):
+        for update in [{'required_fields':['passport_number']}, {'scenario':'random'}, {'max_group_size':0}, {'expires_at':float('nan')}, {'vehicle_types':['spaceship']}]:
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                validate_offer(dict(self.offer_data, **update))
+
+    def test_transaction_rolls_back_state_and_work(self):
+        with self.assertRaises(RuntimeError):
+            with self.store.transaction() as conn:
+                self.store.put('watches', {'id':'w1'}, conn)
+                self.store.enqueue('ping', {}, 'once', conn)
+                raise RuntimeError('rollback')
+        self.assertEqual(self.store.list('watches'), [])
+        self.assertEqual(self.store.jobs(), [])
+
+    def test_event_deduplication_and_restart_lease_recovery(self):
+        event = self.store.event('ping', {'n':1}, 'reply-1')
+        again = self.store.event('ping', {'n':1}, 'reply-1')
+        self.assertEqual(event['id'], again['id'])
+        self.assertEqual(len(self.store.events()), 1)
+        self.assertEqual(len(self.store.jobs()), 1)
+        first = self.store.claim(lease_seconds=5)
+        self.assertEqual(first['attempts'], 1)
+        self.assertIsNone(self.store.claim())
+        self.now += 6
+        restarted = Store(self.store.path, clock=lambda:self.now)
+        recovered = restarted.claim()
+        self.assertEqual(recovered['id'], first['id'])
+        self.assertEqual(recovered['attempts'], 2)
+        restarted.finish(recovered['id'])
+        self.assertIsNone(restarted.claim())
+        self.assertEqual(restarted.jobs()[0]['state'], 'done')
+
+    def test_success_provider_state_is_separate_and_idempotent(self):
+        offer = self.provider.expose(self.offer_data)
+        self.assertIsInstance(self.provider, ReservationClient)
+        self.assertEqual(len(self.provider.search(dict(self.offer_data))), 1)
+        self.assertEqual(self.store.list('offers'), [])
+        result = self.provider.make_booking(offer['id'], self.client, 'attempt-1')
+        self.assertEqual(result['status'], 'confirmed')
+        self.assertEqual(self.provider.make_booking(offer['id'], self.client, 'attempt-1'), result)
+        self.assertEqual(len(self.provider.bookings()), 1)
+        self.assertFalse(self.provider.lookup_availability(offer['id'], self.client)['available'])
+
+    def test_vendor_fields_and_compatibility(self):
+        offer = self.provider.expose(dict(self.offer_data, required_fields=['phone', 'arrival_time'], max_group_size=2, vehicle_types=['car']))
+        lookup = self.provider.lookup_availability(offer['id'], self.client)
+        self.assertEqual(lookup['missing_fields'], ['phone', 'arrival_time'])
+        self.assertEqual(self.provider.make_booking(offer['id'], self.client, 'missing')['status'], 'needs_information')
+        changed = dict(self.client, group_size=3)
+        self.assertFalse(self.provider.lookup_availability(offer['id'], changed)['compatible'])
+        self.assertEqual(self.provider.make_booking(offer['id'], changed, 'incompatible')['reason_code'], 'group_size_exceeded')
+        changed = dict(self.client, vehicle_type='rv')
+        self.assertFalse(self.provider.lookup_availability(offer['id'], changed)['compatible'])
+
+    def test_deterministic_provider_outcomes(self):
+        scenarios = {'unavailable':'unavailable', 'incompatible':'failed', 'missing_information':'needs_information', 'payment_failed':'payment_failed', 'disappears':'unavailable', 'technical_error':'failed', 'response_lost':'outcome_unknown'}
+        for scenario, expected in scenarios.items():
+            with self.subTest(scenario=scenario):
+                offer = self.provider.expose(dict(self.offer_data, scenario=scenario))
+                before = self.provider.lookup_availability(offer['id'], self.client)
+                if scenario == 'disappears':
+                    self.assertTrue(before['available'])
+                result = self.provider.make_booking(offer['id'], self.client, scenario)
+                self.assertEqual(result['status'], expected)
+                self.assertIn('reason_code', result)
+                self.assertEqual(self.provider.make_booking(offer['id'], self.client, scenario), result)
+        self.assertEqual(len(self.provider.bookings()), 1)
+        self.assertNotIn('booking_id', self.provider.make_booking(offer['id'], self.client, 'response_lost'))
+
+    def test_private_scenarios_and_changed_idempotent_request(self):
+        offer = self.provider.expose(self.offer_data)
+        public = self.provider.search(self.offer_data)[0]
+        self.assertNotIn('scenario', public)
+        lookup = self.provider.lookup_availability(offer['id'], self.client)
+        self.assertNotIn('scenario', lookup)
+        self.provider.make_booking(offer['id'], self.client, 'immutable')
+        changed = self.provider.make_booking(offer['id'], dict(self.client, group_size=3), 'immutable')
+        self.assertEqual(changed['reason_code'], 'idempotency_conflict')
+        self.assertEqual(len(self.provider.bookings()), 1)
+
+    def test_missing_geometry_is_vendor_reported(self):
+        offer = self.provider.expose(dict(self.offer_data, required_fields=[]))
+        lookup = self.provider.lookup_availability(offer['id'], {})
+        self.assertEqual(lookup['missing_fields'], ['group_size', 'vehicle_type', 'vehicle_length'])
+        self.assertEqual(self.provider.make_booking(offer['id'], {}, 'missing-geometry')['status'], 'needs_information')
+
+    def test_removed_and_expired_offers(self):
+        offer = self.provider.expose(dict(self.offer_data, expires_at=self.now + 5))
+        self.now += 6
+        self.assertFalse(self.provider.lookup_availability(offer['id'], self.client)['available'])
+        offer = self.provider.expose(self.offer_data)
+        self.provider.remove(offer['id'])
+        self.assertFalse(self.provider.lookup_availability(offer['id'], self.client)['available'])
+
+    def test_reset_clears_app_and_provider(self):
+        offer = self.provider.expose(self.offer_data)
+        self.provider.make_booking(offer['id'], self.client, 'success')
+        self.store.put('watches', {'id':'watch'})
+        self.store.event('ping', {}, 'one')
+        self.store.reset()
+        self.assertEqual(self.provider.inventory(), [])
+        self.assertEqual(self.provider.bookings(), [])
+        self.assertEqual(self.store.events(), [])
+        self.assertEqual(self.store.list('watches'), [])
+
+
+if __name__ == '__main__':
+    unittest.main()
