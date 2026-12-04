@@ -4,12 +4,45 @@
   const empty = document.getElementById('log-empty');
   const status = document.getElementById('log-refresh-status');
   const fingerprints = new Map();
+  const readStorageKey = 'yoinker.log.readEventIds';
+  let readIds = new Set();
+  try {
+    const saved = JSON.parse(localStorage.getItem(readStorageKey));
+    if (Array.isArray(saved)) readIds = new Set(saved.filter(id => typeof id === 'string'));
+  } catch (_) { /* Keep refreshing when browser storage is unavailable. */ }
+  let viewing = document.visibilityState !== 'hidden' && document.hasFocus();
   let pending = false;
   let lastUpdated = null;
   const localDateTime = new Intl.DateTimeFormat(undefined, {
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short'
   });
+
+  function updateUnread(row) {
+    const indicator = row.querySelector('.unread-indicator');
+    if (readIds.has(row.dataset.eventId)) {
+      indicator?.remove();
+    } else if (!indicator) {
+      const dot = document.createElement('span');
+      dot.className = 'unread-indicator';
+      dot.setAttribute('role', 'img');
+      dot.setAttribute('aria-label', 'Unread activity');
+      dot.title = 'Unread activity';
+      row.querySelector('.log-meta').prepend(dot);
+    }
+  }
+
+  function markAllRead() {
+    if (!viewing) return;
+    viewing = false;
+    // Only acknowledge loaded rows, never activity fetched while away.
+    // The list is bounded by the API, so stored IDs stay bounded too.
+    readIds = new Set([...list.children].map(row => row.dataset.eventId));
+    for (const row of list.children) updateUnread(row);
+    try {
+      localStorage.setItem(readStorageKey, JSON.stringify([...readIds]));
+    } catch (_) { /* Read state still works for the current page. */ }
+  }
 
   function eventRow(entry, row) {
     row ||= document.createElement('li');
@@ -58,6 +91,7 @@
       details.append(body);
       row.append(details);
     }
+    updateUnread(row);
     return row;
   }
 
@@ -99,6 +133,20 @@
       pending = false;
     }
   }
+  for (const row of list.children) updateUnread(row);
+  window.addEventListener('blur', markAllRead);
+  window.addEventListener('pagehide', markAllRead);
+  window.addEventListener('focus', () => {
+    viewing = document.visibilityState !== 'hidden';
+    refresh();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') markAllRead();
+    else {
+      viewing = document.hasFocus();
+      refresh();
+    }
+  });
   refresh();
   setInterval(refresh, 1000);
 })();
