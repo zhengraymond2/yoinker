@@ -198,7 +198,7 @@ Exactly three tools are exposed to the model:
 | `contact_user` | `message` nonempty string, at most 5000 characters, attached by application code to the active conversation. Queues outgoing email, persists waiting/stopping state and ends the episode. |
 | `make_booking` | `offer_id` string; current client information comes from persisted application state. Ordinary application code checks ownership, explicit authorization, fresh validation and prior attempts, then revalidates at the provider. Structured result: `confirmed`, `needs_information`, `unavailable`, `payment_failed`, `failed` or `outcome_unknown`, with reason code/details. |
 
-Tool schemas and the agent directive live in [agent.py](reservation_lab/agent.py). Tool budgets bound episodes; exhausted episodes persist recoverable state and traces. Messages requesting information stop the episode. A later reply creates a new episode; it does not erase earlier attempts.
+The canonical, checked-in agent prompt is [prompts/reservation_agent.md](reservation_lab/prompts/reservation_agent.md): it documents the app purpose, decision protocol and all three tools’ inputs and outputs. It is loaded as the runtime system message; its version and SHA-256 hash are recorded with model configuration. Machine-readable tool schemas remain in [agent.py](reservation_lab/agent.py). Tool budgets bound episodes; exhausted episodes persist recoverable state and traces. Messages requesting information stop the episode. A later reply creates a new episode; it does not erase earlier attempts.
 
 ### HTTP boundary
 
