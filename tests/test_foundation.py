@@ -174,6 +174,21 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(validate_client({'name':valid})['name'], valid)
         self.assertEqual(validate_watch(dict(self.offer_data, location=valid, group_size=2))['location'], valid)
 
+    def test_provider_offer_ids_reject_invalid_inputs_before_sql(self):
+        invalid_ids = [None, [], {}, True, '', '   ', 'x' * 129, 'id' + chr(0), 'id' + chr(10), 'id' + chr(9), 'id' + chr(127)]
+        for invalid in invalid_ids:
+            with self.subTest(value=repr(invalid)):
+                for operation in [lambda:self.provider.remove(invalid), lambda:self.provider.lookup_availability(invalid, self.client), lambda:self.provider.make_booking(invalid, self.client, 'invalid-id')]:
+                    with self.assertRaises(ValueError):
+                        operation()
+        offer = self.provider.expose(self.offer_data)
+        self.assertEqual(self.provider.lookup_availability(offer['id'], self.client)['offer_id'], offer['id'])
+        self.provider.remove(offer['id'])
+        self.assertEqual(self.provider.inventory()[0]['id'], offer['id'])
+        self.assertFalse(self.provider.inventory()[0]['active'])
+        bookable = self.provider.expose(self.offer_data)
+        self.assertEqual(self.provider.make_booking(bookable['id'], self.client, 'valid-id')['offer_id'], bookable['id'])
+
     def test_removed_and_expired_offers(self):
         offer = self.provider.expose(dict(self.offer_data, expires_at=self.now + 5))
         self.now += 6

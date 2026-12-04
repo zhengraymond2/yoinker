@@ -48,7 +48,10 @@ class FakeReservationClient:
         return offer
 
     def remove(self, offer_id: str):
-        """Disable the provider opening identified by ``offer_id``; missing ids fail."""
+        """Disable an opening by its nonempty offer id (text, <=128 characters).
+
+        Unknown ids, invalid types and control characters raise ValueError.
+        """
         offer_id = self._offer_id(offer_id)
         with self.store.transaction() as conn:
             offer = self.store.get('provider_offers', offer_id, conn)
@@ -67,7 +70,9 @@ class FakeReservationClient:
 
     @staticmethod
     def _offer_id(value):
-        value = clean_text(value, 'offer_id', 200)
+        if isinstance(value, str) and any(ord(character) < 32 or ord(character) == 127 for character in value):
+            raise ValueError('offer_id must not contain control characters')
+        value = clean_text(value, 'offer_id', 128)
         if not value:
             raise ValueError('offer_id is required')
         return value
@@ -123,7 +128,8 @@ class FakeReservationClient:
     def lookup_availability(self, offer_id: str, client: dict) -> dict:
         """Return current availability, compatibility and vendor-required fields.
 
-        ``offer_id`` identifies a selected provider opening. ``client`` contains
+        ``offer_id`` is nonempty text <=128 characters without controls and
+        identifies a selected provider opening. ``client`` contains
         only validated known details; omitted vendor fields are reported in
         missing_fields. The disappears scenario returns available once and then
         removes its opening, demonstrating the lookup/booking race.
@@ -141,6 +147,7 @@ class FakeReservationClient:
     def make_booking(self, offer_id: str, client: dict, idempotency_key: str) -> dict:
         """Revalidate and simulate one durable booking submission.
 
+        ``offer_id`` is nonempty text <=128 characters without controls.
         ``client`` uses the documented client schema, with synthetic payment
         references. ``idempotency_key`` is nonempty text <=200 characters and
         identifies an immutable request: reuse with changed details returns
