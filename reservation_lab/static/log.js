@@ -5,10 +5,15 @@
   const status = document.getElementById('log-refresh-status');
   const fingerprints = new Map();
   let pending = false;
+  let lastUpdated = null;
+  const localDateTime = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short'
+  });
 
   function eventRow(entry, row) {
     row ||= document.createElement('li');
-    const open = row.querySelector('details')?.open || false;
+    const open = new Map([...row.querySelectorAll('details')].map(details => [details.dataset.detailKind || 'event', details.open]));
     row.className = 'log-entry';
     row.dataset.eventId = entry.id;
     const meta = document.createElement('div');
@@ -25,12 +30,38 @@
     row.replaceChildren(meta, message);
     if (entry.details && Object.keys(entry.details).length) {
       const details = document.createElement('details');
-      details.open = open;
+      details.dataset.detailKind = 'event';
+      details.open = open.get('event') || false;
       const summary = document.createElement('summary');
       summary.textContent = 'Event details';
       const pre = document.createElement('pre');
       pre.textContent = JSON.stringify(entry.details, null, 2);
       details.append(summary, pre);
+      row.append(details);
+    }
+    if (entry.kind === 'email_sent' && entry.email) {
+      const details = document.createElement('details');
+      details.dataset.detailKind = 'email';
+      details.open = open.get('email') || false;
+      const summary = document.createElement('summary');
+      summary.textContent = 'Email contents';
+      details.append(summary);
+      if (entry.email.content_source !== 'sent_snapshot') {
+        const note = document.createElement('p');
+        note.className = 'muted small';
+        note.textContent = 'Legacy stored message; exact sent content was not captured.';
+        details.append(note);
+      }
+      for (const [label, value] of [['To', entry.email.to], ['Subject', entry.email.subject]]) {
+        const line = document.createElement('p');
+        const heading = document.createElement('strong');
+        heading.textContent = label + ': ';
+        line.append(heading, document.createTextNode(value || 'Not recorded'));
+        details.append(line);
+      }
+      const body = document.createElement('pre');
+      body.textContent = entry.email.body || '';
+      details.append(body);
       row.append(details);
     }
     return row;
@@ -64,14 +95,16 @@
         if (!ids.has(id)) { row.remove(); fingerprints.delete(id); }
       }
       empty.hidden = data.events.length !== 0;
-      status.textContent = 'Updates every second';
+      lastUpdated = localDateTime.format(new Date());
+      status.textContent = 'Last updated: ' + lastUpdated;
     } catch (_) {
       // Retain the last successful activity; retry without overlapping requests.
-      status.textContent = 'Refresh unavailable; retrying every second';
+      status.textContent = (lastUpdated ? 'Last updated: ' + lastUpdated : 'Waiting for first update') + ' · Refresh unavailable; retrying';
     } finally {
       clearTimeout(timeout);
       pending = false;
     }
   }
+  refresh();
   setInterval(refresh, 1000);
 })();

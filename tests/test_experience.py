@@ -72,7 +72,8 @@ class ExperienceTests(unittest.TestCase):
         status, log = self.request('GET','/log')
         self.assertEqual(status,200)
         self.assertIn('src="/static/log.js"',log)
-        self.assertIn('Updates every second',log)
+        self.assertIn('Waiting for first update',log)
+        self.assertNotIn('Updates every second',log)
         self.assertIn('id="log-events"',log)
         for path in ('/home','/admin/watches'):
             self.assertNotIn('/static/log.js',self.request('GET',path)[1])
@@ -86,6 +87,45 @@ class ExperienceTests(unittest.TestCase):
         self.assertNotIn(event['id'],[row['id'] for row in before])
         self.assertEqual(after[0]['id'],event['id'])
         self.assertEqual(after[0]['message'],'Fresh activity <script>unsafe</script>')
+
+    def test_sent_email_contents_are_readable_and_escaped(self):
+        original=self.service.snapshot
+        email={'to':'recipient@example.test','subject':'Opening <script>bad()</script>',
+               'body':'First line\n<script>body()</script>','content_source':'sent_snapshot'}
+        def snapshot():
+            return dict(original(),daemon_logs=[{'id':'sent','kind':'email_sent',
+                'message':'Email accepted by SMTP server','created_at':1000,
+                'details':{'message_id':'m1'},'email':email}])
+        with patch.object(self.service,'snapshot',snapshot):
+            status,body=self.request('GET','/log')
+        self.assertEqual(status,200)
+        self.assertIn('Email contents',body)
+        self.assertIn('recipient@example.test',body)
+        self.assertIn('Opening &lt;script&gt;bad()&lt;/script&gt;',body)
+        self.assertIn('First line\n&lt;script&gt;body()&lt;/script&gt;',body)
+        self.assertNotIn('<script>body()</script>',body)
+        self.assertIn('data-detail-kind="email"',body)
+        self.assertIn('data-detail-kind="event"',body)
+        def received_snapshot():
+            result=snapshot()
+            result['daemon_logs'][0]['kind']='email_received'
+            return result
+        with patch.object(self.service,'snapshot',received_snapshot):
+            body=self.request('GET','/log')[1]
+        self.assertNotIn('Email contents',body)
+        self.assertNotIn('body()&lt;/script&gt;',body)
+
+    def test_legacy_email_contents_are_identified_as_stored_not_exact_wire_body(self):
+        original=self.service.snapshot
+        def snapshot():
+            return dict(original(),daemon_logs=[{'id':'sent','kind':'email_sent',
+                'message':'Email accepted by SMTP server','created_at':1000,
+                'email':{'to':'recipient@example.test','subject':'Old email',
+                         'body':'Stored text','content_source':'legacy_stored'}}])
+        with patch.object(self.service,'snapshot',snapshot):
+            body=self.request('GET','/log')[1]
+        self.assertIn('Legacy stored message',body)
+        self.assertIn('exact sent content was not captured',body)
 
     def test_log_events_are_readable_recent_first_and_escaped(self):
         original = self.service.snapshot
