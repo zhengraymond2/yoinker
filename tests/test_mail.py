@@ -239,6 +239,22 @@ class MailTests(unittest.TestCase):
         self.service.prepare_real_email()
         self.assertEqual(self.store.get('clients',client['id'])['details']['email'],'sam@example.test')
 
+    def test_invalid_reply_message_id_replay_cannot_revoke_newer_authorization(self):
+        invalid=self.incoming(body='Please wait\nDETAILS {bad}')
+        self.transport.incoming=[invalid]
+        self.assertEqual(self.service.receive_emails(),0)
+        valid=dict(invalid,source_id='1:24',uid=24,message_id='<new-valid-reply>',body='AUTHORIZE '+self.offer['id'])
+        self.transport.incoming=[valid]
+        self.assertEqual(self.service.receive_emails(),1)
+        before=self.store.get('conversations',self.conversation['id'])
+        queued=len([m for m in self.store.list('messages') if m.get('status')=='queued'])
+        self.transport.incoming=[dict(invalid,source_id='2:40',uid_validity='2',uid=40)]
+        self.assertEqual(self.service.receive_emails(),0)
+        after=self.store.get('conversations',self.conversation['id'])
+        self.assertEqual(after['authorization'],before['authorization'])
+        self.assertEqual(after['inbound_revision'],before['inbound_revision'])
+        self.assertEqual(len([m for m in self.store.list('messages') if m.get('status')=='queued']),queued)
+
 
 if __name__=='__main__': unittest.main()
 

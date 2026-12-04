@@ -282,7 +282,7 @@ class Service:
                 if incoming.get('ignored'):
                     self.store.put('mail_receipts',receipt,conn); continue
                 message_id=incoming.get('message_id','')
-                if any(r.get('email_message_id')==message_id and r.get('state')=='accepted' and r.get('account_id')==account
+                if any(r.get('email_message_id')==message_id and r.get('state') in {'accepted','invalid_reply'} and r.get('account_id')==account
                        for r in self.store.list('mail_receipts',conn)):
                     self.store.put('mail_receipts',receipt,conn); continue
                 references=incoming.get('references',[])
@@ -313,7 +313,7 @@ class Service:
                     conversation['inbound_revision']=conversation.get('inbound_revision',0)+1
                     conversation['latest_inbound_id']=marker['id']
                     self.store.put('conversations',conversation,conn)
-                    receipt['state']='invalid_reply'
+                    receipt.update(state='invalid_reply',email_message_id=message_id)
                     self.store.log('email_received','Received email reply with invalid reply commands',
                         {'conversation_id':conversation['id'],'reason_code':'invalid_reply_commands'},conn,key='received:'+receipt_id)
                     self._queue_message(conn,conversation['id'],
