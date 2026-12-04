@@ -149,6 +149,9 @@ class FakeReservationClient:
             if offer and offer['scenario'] == 'disappears' and result['available']:
                 offer['active'] = False
                 self.store.put('provider_offers', offer, conn)
+                self.store.log('opening_removed', 'Opening disappeared after availability lookup',
+                    {'offer_id':offer_id, 'reason_code':'scenario_disappeared'},
+                    conn=conn, key='opening-removed:'+offer_id)
             return result
 
     def make_booking(self, offer_id: str, client: dict, idempotency_key: str) -> dict:
