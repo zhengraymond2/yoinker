@@ -13,14 +13,18 @@ VEHICLE_TYPES = ('tent', 'car', 'rv')
 
 
 def clean_text(value, field, maximum):
-    """Return stripped text; reject nonstrings, control characters and oversize input.
+    """Return stripped text; reject invalid Unicode, controls and oversize input.
 
     ``value`` must be a string; ``field`` names it in validation errors;
     ``maximum`` limits its length after whitespace trimming. Empty text is
-    allowed here; required-field validators impose nonempty constraints.
+    allowed here; required-field validators impose nonempty constraints. Text
+    must contain Unicode scalar values: isolated surrogate code points raise
+    ValueError, while valid accented letters and emoji are preserved.
     """
     if not isinstance(value, str):
         raise ValueError(f'{field} must be text')
+    if any(0xD800 <= ord(character) <= 0xDFFF for character in value):
+        raise ValueError(f'{field} must contain valid Unicode scalar values')
     if any(ord(character) < 32 and character not in '\n\r\t' for character in value):
         raise ValueError(f'{field} contains control characters')
     value = value.strip()
