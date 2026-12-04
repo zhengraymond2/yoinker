@@ -19,4 +19,4 @@ reservation-lab = "reservation_lab.__main__:main"
 packages = ["reservation_lab"]
 
 [tool.setuptools.package-data]
-reservation_lab = ["eval_cases/*.json"]
+reservation_lab = ["eval_cases/*.json", "static/*.js"]
