@@ -36,7 +36,7 @@ class Service:
         preferences and client details. Unknown and malformed values are rejected.
         """
         validated = validate_watch(data)
-        client = {'id': new_id(), 'version': 1, 'details': validated.pop('client', {})}
+        client = {'id': new_id(), 'version': 1, 'mail_schema_version':1, 'details': validated.pop('client', {})}
         for field in ('group_size', 'vehicle_type', 'vehicle_length'):
             client['details'][field] = validated[field]
         watch = dict(validated, id=new_id(), client_id=client['id'], state='active', created_at=self.store.clock())
@@ -300,6 +300,19 @@ class Service:
                 try:
                     parsed=parse_reply(incoming['body'],conversation['offer_id'])
                 except (ValueError,TypeError,KeyError):
+                    # A newer malformed command is still a newer user message.
+                    # Revoke stale permission and invalidate in-flight decisions;
+                    # keep only a non-actionable marker, not invalid raw content.
+                    marker={'id':new_id(),'conversation_id':conversation['id'],'direction':'inbound',
+                            'body':'Email reply rejected because its commands were invalid; no new action authorized.',
+                            'status':'received','created_at':self.store.clock(),'read_only':True,
+                            'ignored_changes':True,'transport':'real','source_id':source}
+                    self.store.put('messages',marker,conn)
+                    watch=self.store.get('watches',conversation['watch_id'],conn)
+                    if watch['state']=='active': conversation['authorization']=None
+                    conversation['inbound_revision']=conversation.get('inbound_revision',0)+1
+                    conversation['latest_inbound_id']=marker['id']
+                    self.store.put('conversations',conversation,conn)
                     receipt['state']='invalid_reply'
                     self.store.log('email_received','Received email reply with invalid reply commands',
                         {'conversation_id':conversation['id'],'reason_code':'invalid_reply_commands'},conn,key='received:'+receipt_id)
@@ -335,9 +348,13 @@ class Service:
         """
         if self.mail_status['mode']=='simulated': return
         with self.store.transaction() as conn:
+            if self.store.get('app_meta','legacy_demo_email_migration_v1',conn): return
+            migrated=[]
             for client in self.store.list('clients',conn):
-                if client.get('details',{}).get('email')=='sam@example.test':
+                if not client.get('mail_schema_version') and client.get('details',{}).get('email')=='sam@example.test':
                     client['details']['email']='rwen6228@gmail.com'
+                    client['mail_schema_version']=1
+                    migrated.append(client['id'])
                     client['version']=client.get('version',1)+1
                     self.store.put('clients',client,conn)
                     for conversation in self.store.list('conversations',conn):
@@ -353,6 +370,7 @@ class Service:
                         f"Your reservation watch at {watch['location']} has a selected opening {conversation['offer_id']}. "
                         'Email transport is now real; reservations remain simulated. Availability will be rechecked before booking.',
                         'upgrade:'+conversation['id'])
+            self.store.put('app_meta',{'id':'legacy_demo_email_migration_v1','completed_at':self.store.clock(),'migrated_client_ids':migrated},conn)
 
     def resume(self, conversation_id: str) -> dict:
         """Explicitly queue a fresh budget for a recoverable conversation.
@@ -371,7 +389,11 @@ class Service:
     def snapshot(self) -> dict:
         """Return JSON state for local inspection, including separate provider truth."""
         result = {table:self.store.list(table) for table in TABLES}
-        result.update(jobs=self.store.jobs(), events=self.store.events(), daemon_logs=self.store.logs(), mail=self.mail_status,
+        runtime=self.store.get('app_meta','daemon_runtime') or {}
+        mail=dict(self.mail_status,configured_mode=self.mail_status['mode'],daemon_mode=runtime.get('mail_mode'),
+            daemon_last_seen=runtime.get('last_seen'),daemon_reason=runtime.get('mail_reason'),
+            daemon_fresh=runtime.get('last_seen') is not None and 0<=self.store.clock()-runtime['last_seen']<=600)
+        result.update(jobs=self.store.jobs(), events=self.store.events(), daemon_logs=self.store.logs(), mail=mail,
                       inventory=self.provider.inventory() if callable(getattr(self.provider,'inventory',None)) else [],
                       provider_bookings=self.provider.bookings() if callable(getattr(self.provider,'bookings',None)) else [])
         return result

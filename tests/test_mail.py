@@ -134,7 +134,7 @@ class MailTests(unittest.TestCase):
         self.assertEqual(message['status'],'delivered'); self.assertEqual(message['transport'],'simulated')
 
     def test_legacy_recipient_upgrade_preserves_history_and_queues_once(self):
-        client=self.store.get('clients',self.watch['client_id']); client['details']['email']='sam@example.test'; self.store.put('clients',client)
+        client=self.store.get('clients',self.watch['client_id']); client['details']['email']='sam@example.test'; client.pop('mail_schema_version',None); self.store.put('clients',client)
         old=dict(self.message,status='delivered'); self.store.put('messages',old)
         self.service.prepare_real_email(); self.service.prepare_real_email()
         self.assertEqual(self.store.get('clients',client['id'])['details']['email'],'rwen6228@gmail.com')
@@ -191,6 +191,49 @@ class MailTests(unittest.TestCase):
         self.transport.incoming=[{'source_id':'1:30','uid_validity':'1','uid':30,'message_id':'<another-reply>',
             'references':[message['email_message_id']],'sender':'another-user@example.test','body':'Please wait.'}]
         self.assertEqual(self.service.receive_emails(),1)
+
+    def test_malformed_newer_reply_revokes_authorization_and_supersedes_decision(self):
+        from reservation_lab.agent import Agent, ScriptedModel
+        incoming=self.incoming(body='Please wait\nDETAILS {bad}')
+        prior=self.service.reply(self.conversation['id'],'Book this offer.',authorize=True,offer_id=self.offer['id'])
+        before=self.store.get('conversations',self.conversation['id'])['inbound_revision']
+        service=self.service; transport=self.transport
+        class NewInvalidReply(ScriptedModel):
+            def respond(self,context,history,tools):
+                response=super().respond(context,history,tools)
+                if response['calls'][0]['name']=='make_booking':
+                    transport.incoming=[incoming]
+                    service.receive_emails()
+                return response
+        episode=Agent(self.store,self.service.provider,NewInvalidReply()).run(self.conversation['id'],prior['id'])
+        self.assertEqual(episode['state'],'superseded')
+        conversation=self.store.get('conversations',self.conversation['id'])
+        self.assertGreater(conversation['inbound_revision'],before)
+        self.assertIsNone(conversation['authorization'])
+        self.assertFalse(self.store.list('attempts'))
+        self.assertFalse(self.service.provider.bookings())
+
+    def test_demo_migration_runs_once_and_does_not_reroute_future_recipients(self):
+        self.service.prepare_real_email()
+        future=self.service.create_watch({'location':'Other','start_date':'2035-07-01','end_date':'2035-07-03',
+            'group_size':2,'client':{'email':'sam@example.test'}})
+        self.service.prepare_real_email()
+        self.assertEqual(self.store.get('clients',future['client_id'])['details']['email'],'sam@example.test')
+
+    def test_snapshot_reports_actual_daemon_mode_and_heartbeat_separately(self):
+        Worker(Service(self.store,mail_transport=SimulatedMailTransport()))
+        status=self.service.snapshot()['mail']
+        self.assertEqual(status['configured_mode'],'real')
+        self.assertEqual(status['daemon_mode'],'simulated')
+        self.assertTrue(status['daemon_fresh'])
+        self.store.clock=lambda:2000
+        self.assertFalse(self.service.snapshot()['mail']['daemon_fresh'])
+
+    def test_current_schema_recipient_is_never_mistaken_for_legacy_demo(self):
+        client=self.store.get('clients',self.watch['client_id'])
+        client['details']['email']='sam@example.test'; self.store.put('clients',client)
+        self.service.prepare_real_email()
+        self.assertEqual(self.store.get('clients',client['id'])['details']['email'],'sam@example.test')
 
 
 if __name__=='__main__': unittest.main()
@@ -252,7 +295,9 @@ class NetworkBoundaryTests(unittest.TestCase):
             def uid(command,*args):
                 if command=='search': return 'OK',[b'1 2 3']
                 number,query=args
-                if query=='(BODY.PEEK[])': return 'OK',[(b'2 BODY[]',raw)]
+                if query=='(BODY.PEEK[]<0.262145>)': return 'OK',[(b'2 BODY[]',raw)]
+                self.assertIn('HEADER.FIELDS',query)
+                self.assertIn('<0.8192>',query)
                 content={b'1':unrelated,b'2':raw.split(b'\n\n')[0]+b'\n\n',b'3':echo}[number]
                 return 'OK',[(b'1 (BODY[HEADER] {200}',content), b' RFC822.SIZE 200)']
             imap.uid.side_effect=uid
@@ -265,9 +310,22 @@ class NetworkBoundaryTests(unittest.TestCase):
             self.assertEqual(related['body'].strip(),'AUTHORIZE offer-id\nPlease book.')
             self.assertEqual(related['source_id'],'42:2')
             self.assertEqual(related['sender'],'rwen6228@gmail.com')
-            full=[c for c in imap.uid.call_args_list if c.args[0]=='fetch' and c.args[-1]=='(BODY.PEEK[])']
+            full=[c for c in imap.uid.call_args_list if c.args[0]=='fetch' and c.args[-1]=='(BODY.PEEK[]<0.262145>)']
             self.assertEqual(len(full),1)
             self.assertTrue(imap.select.call_args.kwargs['readonly'])
             bootstrap=transport.receive(cursor=None,known_message_ids=[])
             self.assertTrue(bootstrap[0]['initialization'])
             self.assertEqual(bootstrap[0]['uid'],3)
+
+    def test_uid_search_windows_and_empty_gaps_advance_with_bounded_requests(self):
+        with patch('reservation_lab.mail.imaplib.IMAP4_SSL') as factory:
+            imap=factory.return_value; imap.select.return_value=('OK',[b'0'])
+            imap.response.side_effect=lambda name: ('OK',[b'42' if name=='UIDVALIDITY' else b'999999999'])
+            imap.uid.return_value=('OK',[b''])
+            transport=SMTPIMAPTransport(self.settings())
+            records=transport.receive(cursor={'uid_validity':'42','last_uid':0},known_message_ids=['<out@reservation-lab.local>'])
+            imap.uid.assert_called_once_with('search',None,'UID','1:1000')
+            self.assertEqual(records[0]['uid'],1000)
+            imap.uid.reset_mock()
+            transport.receive(cursor={'uid_validity':'42','last_uid':1000},known_message_ids=['<out@reservation-lab.local>'])
+            imap.uid.assert_called_once_with('search',None,'UID','1001:2000')

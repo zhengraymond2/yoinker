@@ -25,6 +25,8 @@ from .domain import clean_text, validate_client
 
 MAX_EMAIL_BYTES = 262144
 MAIL_BATCH = 25
+UID_WINDOW = 1000
+MAX_HEADER_BYTES = 8192
 
 
 class DeliveryFailed(RuntimeError):
@@ -283,16 +285,19 @@ class SMTPIMAPTransport:
                 return [{'source_id':f'{validity}:{last}','uid_validity':validity,'uid':last,'ignored':True,'initialization':True}]
             start=int(cursor.get('last_uid',0))+1 if cursor and cursor.get('uid_validity')==validity else 1
             if start>last: return []
-            status,data=mailbox.uid('search',None,'UID',f'{start}:{last}')
+            window_end=min(last,start+UID_WINDOW-1)
+            status,data=mailbox.uid('search',None,'UID',f'{start}:{window_end}')
             if status!='OK': raise RuntimeError('Mailbox search failed')
-            uids=(data[0] or b'').split()[:MAIL_BATCH]
+            uids=[uid for uid in (data[0] or b'').split() if uid.isdigit() and start<=int(uid)<=window_end][:MAIL_BATCH]
+            if not uids:
+                return [{'source_id':f'{validity}:{window_end}','uid_validity':validity,'uid':window_end,'ignored':True,'cursor_advance':True}]
             records=[]; known=set(known_message_ids or [])
             for uid in uids:
                 record={'source_id':f'{validity}:{uid.decode()}','uid_validity':validity,'uid':int(uid),'ignored':True}
-                status,data=mailbox.uid('fetch',uid,'(BODY.PEEK[HEADER] RFC822.SIZE)')
+                status,data=mailbox.uid('fetch',uid,'(BODY.PEEK[HEADER.FIELDS (FROM TO MESSAGE-ID IN-REPLY-TO REFERENCES AUTO-SUBMITTED X-RESERVATION-LAB)]<0.8192> RFC822.SIZE)')
                 if status!='OK': break  # Never advance beyond an unsuccessful fetch.
                 raw=self._bytes(data)
-                if len(raw)>32768: records.append(record); continue
+                if len(raw)>MAX_HEADER_BYTES: records.append(record); continue
                 headers=BytesParser(policy=policy.default).parsebytes(raw)
                 refs=self._refs(headers)
                 metadata=b' '.join(d[0] if isinstance(d,tuple) else d for d in data if isinstance(d,(tuple,bytes)))
@@ -303,7 +308,7 @@ class SMTPIMAPTransport:
                     records.append(record); continue
                 message_id=str(headers.get('Message-ID',''))
                 if message_id in known: records.append(record); continue
-                status,data=mailbox.uid('fetch',uid,'(BODY.PEEK[])')
+                status,data=mailbox.uid('fetch',uid,'(BODY.PEEK[]<0.262145>)')
                 if status!='OK': break
                 raw=self._bytes(data)
                 if len(raw)>MAX_EMAIL_BYTES: records.append(record); continue

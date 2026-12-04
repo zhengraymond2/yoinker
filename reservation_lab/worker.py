@@ -19,9 +19,14 @@ class Worker:
             raise ValueError('tool_budget must be an integer from 1 through 100')
         self.service, self.model, self.tool_budget = service, model, tool_budget
         self._next_mail_poll=0
+        self._heartbeat()
         service.store.log('worker_started','Reservation daemon started',{'mail_mode':service.mail_status['mode'],'model_configured':model is not None})
         if not service.mail_status['configured']:
             service.store.log('mail_unconfigured','Email credentials missing; messages remain queued',key='mail-unconfigured')
+
+    def _heartbeat(self):
+        self.service.store.put('app_meta',{'id':'daemon_runtime','mail_mode':self.service.mail_status['mode'],
+            'mail_reason':self.service.mail_status['reason'],'last_seen':self.service.store.clock()})
 
     def tick(self) -> bool:
         """Poll active watches then process one leased job; return whether work ran.
@@ -30,6 +35,7 @@ class Worker:
         than the bounded model request timeout. Crashed jobs replay safely.
         """
         store = self.service.store
+        self._heartbeat()
         try:
             self.service.poll()
         except Exception as exc:
@@ -58,6 +64,7 @@ class Worker:
         except Exception as exc:
             store.log('worker_error','Job failed; work retained for retry',{'job_id':job['id'],'reason_code':type(exc).__name__})
             store.retry(job['id'],type(exc).__name__,delay=min(60,2 ** min(job['attempts'],5)))
+        self._heartbeat()
         return True
 
     def _event_id(self, job):
