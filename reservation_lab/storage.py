@@ -106,17 +106,21 @@ class Store:
         """Queue JSON ``payload`` once per nonempty ``key``; return the job id.
 
         ``kind`` is a nonempty dispatch name; ``delay`` is nonnegative seconds.
-        Repeated keys retain the original work, including completed jobs.
+        Repeated keys retain the original work, including completed jobs. Reuse
+        with a different kind or payload raises ValueError instead of losing work.
         """
         if not isinstance(kind, str) or not kind or not isinstance(key, str) or not key or delay < 0:
             raise ValueError('job kind/key must be nonempty and delay nonnegative')
         with self._using(conn) as connection:
-            old = connection.execute('SELECT id FROM jobs WHERE dedupe_key=?', (key,)).fetchone()
+            encoded = json.dumps(payload, allow_nan=False)
+            old = connection.execute('SELECT id,kind,payload FROM jobs WHERE dedupe_key=?', (key,)).fetchone()
             if old:
+                if old['kind'] != kind or json.loads(old['payload']) != json.loads(encoded):
+                    raise ValueError('job key conflicts with different work')
                 return old['id']
             job_id = uuid.uuid4().hex
             now = self.clock()
-            connection.execute('INSERT INTO jobs(id,kind,payload,dedupe_key,state,available_at,created_at) VALUES (?,?,?,?,?,?,?)', (job_id, kind, json.dumps(payload, allow_nan=False), key, 'queued', now+delay, now))
+            connection.execute('INSERT INTO jobs(id,kind,payload,dedupe_key,state,available_at,created_at) VALUES (?,?,?,?,?,?,?)', (job_id, kind, encoded, key, 'queued', now+delay, now))
             return job_id
 
     def claim(self, lease_seconds=60):
