@@ -145,13 +145,15 @@ class Agent:
     def _stop(self, episode, state, message=None, preserve_conversation=False):
         with self.store.transaction() as conn:
             conversation = self.store.get('conversations', episode['conversation_id'], conn)
+            watch = self.store.get('watches', conversation['watch_id'], conn)
+            if watch['state'] == 'deleted':
+                state, message, preserve_conversation = 'watch_deleted', None, False
             if not preserve_conversation:
                 conversation['state'] = state
                 if episode.get('related_booking'):
                     conversation['related_booking'] = episode['related_booking']
                 self.store.put('conversations', conversation, conn)
             if state in {'confirmed', 'outcome_unknown'}:
-                watch = self.store.get('watches', conversation['watch_id'], conn)
                 watch['state'] = state
                 self.store.put('watches', watch, conn)
             episode.update(state=state, ended_at=self.store.clock())
@@ -187,6 +189,8 @@ class Agent:
                            'configuration':getattr(self.model,'configuration',{'kind':'unconfigured'}),
                            'prompt_version':PROMPT_VERSION}
                 self.store.put('episodes', episode, conn)
+        if self.store.get('watches', conversation['watch_id'])['state'] == 'deleted':
+            return self._stop(episode, 'watch_deleted')
         # A submitted attempt surviving restart may already exist at the provider.
         attempts = [a for a in self.store.list('attempts') if a.get('watch_id')==conversation['watch_id'] or a['conversation_id']==conversation_id]
         uncertain = next((a for a in attempts if a['status'] in {'submitted','outcome_unknown'}), None)
@@ -197,8 +201,9 @@ class Agent:
                 with self.store.transaction() as conn:
                     self.store.put('attempts', uncertain, conn)
                     watch = self.store.get('watches', conversation['watch_id'], conn)
-                    watch['state'] = 'outcome_unknown'
-                    self.store.put('watches', watch, conn)
+                    if watch['state'] != 'deleted':
+                        watch['state'] = 'outcome_unknown'
+                        self.store.put('watches', watch, conn)
                     self.store.log('booking_outcome_unknown', 'Booking outcome is unknown after an interrupted submission',
                         {'attempt_id':uncertain['id'], 'watch_id':conversation['watch_id'],
                          'offer_id':uncertain['offer_id'], 'reason_code':'interrupted_submission'},
@@ -225,6 +230,8 @@ class Agent:
             return self._stop(episode,'model_unconfigured','No real model is configured. Configure OPENAI_API_KEY and explicitly resume; no booking was attempted.')
         while episode['tool_calls'] < episode['budget']:
             conversation = self.store.get('conversations', conversation_id)
+            if self.store.get('watches', conversation['watch_id'])['state'] == 'deleted':
+                return self._stop(episode, 'watch_deleted')
             context = self._context(conversation, episode)
             started = time.monotonic()
             try:
@@ -241,6 +248,8 @@ class Agent:
             episode['history'].append({'type':'model','output':response.get('output',[]),
                                        'text':response.get('text',''),'calls':response.get('calls',[])})
             self._save(episode)
+            if self.store.get('watches', conversation['watch_id'])['state'] == 'deleted':
+                return self._stop(episode, 'watch_deleted')
             calls = response.get('calls',[])
             if not calls:
                 return self._stop(episode,'stopped','The agent stopped without taking an action. Review the saved episode and explicitly resume if needed.')
@@ -278,6 +287,8 @@ class Agent:
                     self.store.put('traces',trace,conn)
                     self.store.put('episodes',episode,conn)
                 if stop_state:
+                    if stop_state == 'watch_deleted':
+                        return self._stop(episode, stop_state)
                     if stop_state == 'superseded':
                         return self._stop(episode,stop_state,'A newer reply superseded this episode. No booking was submitted; the queued reply will be processed.',preserve_conversation=True)
                     if name == 'contact_user':
@@ -318,6 +329,8 @@ class Agent:
         if not isinstance(arguments,dict):
             raise ValueError('Tool arguments must be an object')
         conversation = self.store.get('conversations',episode['conversation_id'])
+        if self.store.get('watches',conversation['watch_id'])['state'] == 'deleted':
+            return {'status':'failed','reason_code':'watch_deleted'}, 'watch_deleted'
         if conversation.get('inbound_revision',0) != context['inbound_revision']:
             return {'status':'needs_information','reason_code':'newer_reply'}, 'superseded'
         if name == 'contact_user':
@@ -336,6 +349,8 @@ class Agent:
             execution = execution or {'trace_id':new_id(),'call_id':new_id(),'started':time.monotonic()}
             with self.store.transaction() as conn:
                 conversation = self.store.get('conversations',conversation['id'],conn)
+                if self.store.get('watches',conversation['watch_id'],conn)['state'] == 'deleted':
+                    return {'status':'failed','reason_code':'watch_deleted'}, 'watch_deleted'
                 if conversation.get('inbound_revision',0) != context['inbound_revision']:
                     return {'status':'needs_information','reason_code':'newer_reply'}, 'superseded'
                 self.service._queue_message(conn,conversation['id'],message,'contact:'+episode['id'])
@@ -368,6 +383,8 @@ class Agent:
             incoming = validate_client(incoming, partial=True)
             with self.store.transaction() as conn:
                 conversation = self.store.get('conversations',conversation['id'],conn)
+                if self.store.get('watches',conversation['watch_id'],conn)['state'] == 'deleted':
+                    return {'status':'failed','reason_code':'watch_deleted'}, 'watch_deleted'
                 if conversation.get('inbound_revision',0) != context['inbound_revision']:
                     return {'status':'needs_information','reason_code':'newer_reply'}, 'superseded'
                 client = self.store.get('clients',conversation['client_id'],conn)
@@ -390,6 +407,9 @@ class Agent:
         with self.store.transaction() as conn:
             client = self.store.get('clients',conversation['client_id'],conn)
             conversation = self.store.get('conversations',conversation['id'],conn)
+            watch = self.store.get('watches',conversation['watch_id'],conn)
+            if watch['state'] == 'deleted':
+                return {'status':'failed','reason_code':'watch_deleted'}, 'watch_deleted'
             if conversation.get('inbound_revision',0) != context['inbound_revision']:
                 return {'status':'needs_information','reason_code':'newer_reply'}, 'superseded'
             authorization = conversation.get('authorization')
@@ -403,7 +423,6 @@ class Agent:
                 status = 'outcome_unknown' if prior['status']=='submitted' else prior['status']
                 return dict(prior.get('result',{}),status=status,reason_code='existing_attempt'), status
             # Only one reservation per watch, even with multiple matching offers.
-            watch = self.store.get('watches',conversation['watch_id'],conn)
             if watch['state'] != 'active':
                 return {'status':'failed','reason_code':'watch_not_active'}, 'failed'
             attempt = {'id':new_id(),'conversation_id':conversation['id'],'watch_id':watch['id'],
@@ -427,8 +446,9 @@ class Agent:
             attempt.update(status=result['status'],result=result,reason_code=result.get('reason_code'),updated_at=self.store.clock())
             self.store.put('attempts',attempt,conn)
             watch = self.store.get('watches',conversation['watch_id'],conn)
-            watch['state'] = 'confirmed' if result['status']=='confirmed' else 'outcome_unknown' if result['status']=='outcome_unknown' else 'active'
-            self.store.put('watches',watch,conn)
+            if watch['state'] != 'deleted':
+                watch['state'] = 'confirmed' if result['status']=='confirmed' else 'outcome_unknown' if result['status']=='outcome_unknown' else 'active'
+                self.store.put('watches',watch,conn)
             kind = ('booking_confirmed' if result['status']=='confirmed' else
                     'booking_outcome_unknown' if result['status']=='outcome_unknown' else 'booking_failed')
             message = ('Made booking (simulated provider)' if result['status']=='confirmed' else

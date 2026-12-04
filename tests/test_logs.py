@@ -1,9 +1,11 @@
 """Durable daemon activity tests. Scripted runs test software, not LLM quality."""
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from reservation_lab.agent import Agent, ScriptedModel
 from reservation_lab.provider import FakeReservationClient
@@ -22,7 +24,7 @@ class LogTests(unittest.TestCase):
     def test_logs_migrate_existing_store_and_persist_ordered_bounded_history(self):
         # The database existed before logging was added and still contains state.
         self.store.put('watches', {'id':'preserved'})
-        with sqlite3.connect(self.path) as connection:
+        with closing(sqlite3.connect(self.path)) as connection:
             connection.execute('DROP TABLE IF EXISTS daemon_logs')
         reopened = Store(self.path, clock=lambda: self.now)
         first = reopened.log('watch_created', 'Watch created', {'watch_id':'preserved'}, key='watch:preserved')
@@ -143,6 +145,99 @@ class LogTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]['details']['reason_code'],'interrupted_submission')
         self.assertEqual(provider.bookings(), [])
+
+    def delete_fixture_watch(self, conversation):
+        watch = self.store.get('watches',conversation['watch_id'])
+        watch['state'] = 'deleted'
+        self.store.put('watches', watch)
+
+    def test_deleted_watch_event_stops_without_model_or_outgoing_mail(self):
+        provider, conversation, event = self.booking_environment('success')
+        self.delete_fixture_watch(conversation)
+        before_messages = self.store.list('messages')
+        calls = []
+        class Model:
+            def respond(self, *args):
+                calls.append(args)
+                return {'calls':[]}
+        episode = Agent(self.store,provider,Model()).run(conversation['id'],event['id'])
+        self.assertEqual(episode['state'],'watch_deleted')
+        self.assertEqual(calls, [])
+        self.assertEqual(episode['tool_calls'], 0)
+        self.assertEqual(self.store.list('messages'),before_messages)
+        self.assertEqual(self.store.list('attempts'),[])
+        self.assertEqual(self.store.list('traces'),[])
+        self.assertEqual(provider.bookings(),[])
+
+    def test_deleted_watch_during_model_decision_blocks_all_tools(self):
+        for tool in ['lookup_availability','contact_user','make_booking']:
+            with self.subTest(tool=tool):
+                self.store.reset()
+                provider, conversation, event = self.booking_environment('success')
+                before_messages = self.store.list('messages')
+                before_client = self.store.get('clients',conversation['client_id'])
+                outer = self
+                class Model:
+                    def respond(self, context, history, tools):
+                        outer.delete_fixture_watch(conversation)
+                        arguments = ({'offer_id':context['offer']['id'], 'client':dict(context['client'],group_size=10)}
+                                     if tool=='lookup_availability' else {'message':'Do not send this after deletion'}
+                                     if tool=='contact_user' else {'offer_id':context['offer']['id']})
+                        return {'calls':[{'id':'stale-call','name':tool,'arguments':arguments}]}
+                with patch.object(provider,'lookup_availability',wraps=provider.lookup_availability) as lookup, patch.object(provider,'make_booking',wraps=provider.make_booking) as booking:
+                    episode = Agent(self.store,provider,Model()).run(conversation['id'],event['id'])
+                self.assertEqual(episode['state'],'watch_deleted')
+                lookup.assert_not_called()
+                booking.assert_not_called()
+                self.assertEqual(self.store.list('messages'),before_messages)
+                self.assertEqual(self.store.get('clients',conversation['client_id']),before_client)
+                self.assertEqual(self.store.list('attempts'),[])
+                self.assertEqual(self.store.get('watches',conversation['watch_id'])['state'],'deleted')
+
+    def test_deletion_is_rechecked_inside_booking_boundary(self):
+        provider, conversation, event = self.booking_environment('success')
+        before_messages = self.store.list('messages')
+        outer = self
+        class DeleteBeforeBook(Agent):
+            def _book(self, conversation, context, episode):
+                outer.delete_fixture_watch(conversation)
+                return super()._book(conversation,context,episode)
+        episode = DeleteBeforeBook(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
+        self.assertEqual(episode['state'],'watch_deleted')
+        self.assertEqual(self.store.list('messages'),before_messages)
+        self.assertEqual(self.store.list('attempts'),[])
+        self.assertEqual(provider.bookings(),[])
+
+    def test_deletion_during_model_failure_does_not_queue_an_error_email(self):
+        provider, conversation, event = self.booking_environment('success')
+        before_messages = self.store.list('messages')
+        outer = self
+        class FailingModel:
+            def respond(self, *args):
+                outer.delete_fixture_watch(conversation)
+                raise RuntimeError('model unavailable')
+        episode = Agent(self.store,provider,FailingModel()).run(conversation['id'],event['id'])
+        self.assertEqual(episode['state'],'watch_deleted')
+        self.assertEqual(self.store.list('messages'),before_messages)
+        self.assertEqual(self.store.get('watches',conversation['watch_id'])['state'],'deleted')
+
+    def test_deletion_during_provider_call_preserves_history_without_resurrecting_watch(self):
+        for scenario, status in [('success','confirmed'),('payment_failed','payment_failed')]:
+            with self.subTest(scenario=scenario):
+                self.store.reset()
+                provider, conversation, event = self.booking_environment(scenario)
+                before_messages = self.store.list('messages')
+                original_booking = provider.make_booking
+                def deleting_booking(*args):
+                    self.delete_fixture_watch(conversation)
+                    return original_booking(*args)
+                with patch.object(provider,'make_booking',side_effect=deleting_booking):
+                    episode = Agent(self.store,provider,ScriptedModel()).run(conversation['id'],event['id'])
+                self.assertEqual(episode['state'],'watch_deleted')
+                self.assertEqual(self.store.get('watches',conversation['watch_id'])['state'],'deleted')
+                self.assertEqual(self.store.list('attempts')[0]['status'],status)
+                self.assertEqual(len(provider.bookings()),1 if status=='confirmed' else 0)
+                self.assertEqual(self.store.list('messages'),before_messages)
 
 
 if __name__ == '__main__':
