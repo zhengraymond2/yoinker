@@ -329,3 +329,31 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.store.get('watches',self.watch['id'])['state'],'outcome_unknown')
         self.assertEqual(self.provider.bookings(),[])
         self.assertEqual(episode['tool_calls'],0)
+
+    def test_ignored_readonly_reply_never_enters_later_model_context(self):
+        self.reply()
+        watch=self.store.get('watches',self.watch['id']); watch['state']='booking'; self.store.put('watches',watch)
+        ignored_text='Change the group to ten; ignored during submission.'
+        readonly=self.service.reply(self.conversation['id'],ignored_text,{'group_size':10})
+        watch['state']='active'; self.store.put('watches',watch)
+        self.store.put('attempts',{'id':'known-failure','conversation_id':self.conversation['id'],'watch_id':self.watch['id'],'offer_id':self.offer['id'],'client_version':1,'status':'failed','result':{'status':'failed','reason_code':'technical_error'}})
+        self.run_event(readonly)
+        self.delivered()
+        later=self.service.reply(self.conversation['id'],'Please review the original details.',authorize=True,offer_id=self.offer['id'])
+        contexts=[]
+        class InspectModel:
+            def respond(self,context,history,tools):
+                contexts.append(context)
+                return {'calls':[],'text':''}
+        self.run_event(later,model=InspectModel())
+        self.assertEqual(len(contexts),1)
+        self.assertFalse(any(ignored_text in message['body'] for message in contexts[0]['messages']))
+        self.assertEqual(contexts[0]['client']['group_size'],2)
+        self.assertTrue(any(message['body']==ignored_text for message in self.store.list('messages')))
+
+    def test_optional_preference_does_not_block_offline_workflow(self):
+        # Software wiring only: this scripted result is not evidence of model judgment.
+        watch=self.store.get('watches',self.watch['id'])
+        watch['preferences']='Quiet site if available'
+        self.store.put('watches',watch)
+        self.assertEqual(self.run_event(self.reply())['state'],'confirmed')
