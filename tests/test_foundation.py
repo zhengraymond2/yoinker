@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from reservation_lab.domain import validate_watch, validate_offer, validate_client
+from reservation_lab.domain import clean_text, validate_watch, validate_offer, validate_client
 from reservation_lab.storage import Store
 from reservation_lab.provider import FakeReservationClient, ReservationClient
 
@@ -159,6 +159,20 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(self.store.enqueue('agent_episode', {'conversation_id':'one'}, 'event:r1'), event['job_id'])
         with self.assertRaises(ValueError):
             self.store.enqueue('agent_episode', {'conversation_id':'changed'}, 'event:r1')
+
+    def test_unicode_scalar_validation_for_watch_client_and_reply(self):
+        for invalid in [chr(0xD800), chr(0xDFFF)]:
+            with self.subTest(value=hex(ord(invalid))):
+                with self.assertRaises(ValueError):
+                    validate_watch(dict(self.offer_data, location=invalid, group_size=2))
+                with self.assertRaises(ValueError):
+                    validate_client({'name':invalid}, partial=True)
+                with self.assertRaises(ValueError):
+                    clean_text('reply ' + invalid, 'reply', 2000)
+        valid = 'Caf' + chr(0xE9) + ' ' + chr(0x1F3D5)
+        self.assertEqual(clean_text(valid, 'reply', 2000), valid)
+        self.assertEqual(validate_client({'name':valid})['name'], valid)
+        self.assertEqual(validate_watch(dict(self.offer_data, location=valid, group_size=2))['location'], valid)
 
     def test_removed_and_expired_offers(self):
         offer = self.provider.expose(dict(self.offer_data, expires_at=self.now + 5))
