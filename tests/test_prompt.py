@@ -9,10 +9,11 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from reservation_lab.agent import DIRECTIVE, PROMPT_VERSION, TOOL_SCHEMAS
+from reservation_lab.agent import TOOL_SCHEMAS
+from reservation_lab.prompting import DIRECTIVE, PROMPT_VERSION
 from reservation_lab.domain import CLIENT_FIELDS
 from reservation_lab.prompting import compose_prompt, prompt_paths
-from reservation_lab.openrouter import OpenRouterModel
+from reservation_lab.clients.openrouter import OpenRouterModel
 
 
 class PromptContractTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class PromptContractTests(unittest.TestCase):
         response={'choices':[{'message':{'role':'assistant','content':None,'tool_calls':[
             {'id':'ask','type':'function','function':{'name':'contact_user','arguments':'{"message":"Please confirm your reservation."}'}}]}}],
             'usage':{'prompt_tokens':10,'completion_tokens':5}}
-        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test-only-key'},clear=True), patch('reservation_lab.openrouter.build_opener') as factory:
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test-only-key'},clear=True), patch('reservation_lab.clients.openrouter.build_opener') as factory:
             factory.return_value.open.return_value=io.BytesIO(json.dumps(response).encode())
             model=OpenRouterModel()
             model.respond({'latest_email':{'body':'Could you check the dates?'}},[],TOOL_SCHEMAS)

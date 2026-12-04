@@ -1,4 +1,3 @@
-from reservation_lab.mail import SimulatedMailTransport
 """HTTP boundary and evaluation-report tests; these do not measure LLM quality."""
 import http.client
 import json
@@ -8,9 +7,10 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from reservation_lab.storage import Store
+from reservation_lab.clients.mail import SimulatedMailTransport
+from reservation_lab.db.storage import Store
 from reservation_lab.service import Service
-from reservation_lab.web import make_server
+from reservation_lab.web.server import make_server
 from reservation_lab.evals import grade, run_evals, load_cases
 
 
@@ -150,7 +150,7 @@ class ExperienceTests(unittest.TestCase):
             self.assertEqual(status,200)
             self.assertLess(body.index('Sent email'),body.index('Watch created for Pine Lake'))
             self.assertIn('1970-01-01',body)
-            self.assertIn('Sent email was accepted by SMTP',body)
+            self.assertIn('<summary>State, tool traces and recovery</summary>',body)
             self.assertIn('&lt;script&gt;',body)
             self.assertNotIn('<script>bad()</script>',body)
             status, data = self.request('GET','/api/log')
@@ -331,8 +331,8 @@ class ExperienceTests(unittest.TestCase):
         snapshot = {'provider_bookings':[{'id':'booking'}],
                     'attempts':[{'status':'confirmed'}], 'conversations':[], 'messages':[]}
         expected = {'booking_count':1,'attempt_status':'confirmed'}
-        a = grade(expected, snapshot, [{'tool':'lookup_availability'},{'tool':'make_booking'}])
-        b = grade(expected, snapshot, [{'tool':'lookup_availability'}, {'tool':'lookup_availability'}, {'tool':'make_booking'}])
+        a = grade(expected, snapshot, [{'name':'lookup_availability'},{'name':'make_booking'}])
+        b = grade(expected, snapshot, [{'name':'lookup_availability'}, {'name':'lookup_availability'}, {'name':'make_booking'}])
         self.assertEqual(a, [])
         self.assertEqual(b, [])
         snapshot['provider_bookings'] = []
@@ -340,7 +340,7 @@ class ExperienceTests(unittest.TestCase):
 
     def test_failed_model_setup_does_not_claim_model_quality_evidence(self):
         with patch.dict(os.environ, {'OPENROUTER_API_KEY':'test-configured-only'}):
-            with patch('reservation_lab.openrouter.OpenRouterModel',side_effect=RuntimeError('Provider unavailable')):
+            with patch('reservation_lab.clients.openrouter.OpenRouterModel',side_effect=RuntimeError('Provider unavailable')):
                 report = run_evals('dev')
         self.assertEqual(report['status'],'failed')
         self.assertFalse(report['model_quality_evidence'])

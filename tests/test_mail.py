@@ -6,11 +6,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from reservation_lab.mail import (MailSettings, SMTPIMAPTransport, SimulatedMailTransport,
-    DeliveryFailed, DeliveryUnknown, load_dotenv)
+from reservation_lab.clients.mail import (MailSettings, SMTPIMAPTransport, SimulatedMailTransport,
+    DeliveryFailed, DeliveryUnknown)
+from reservation_lab.runtime.config import load_dotenv
 from reservation_lab.service import Service
-from reservation_lab.storage import Store
-from reservation_lab.worker import Worker
+from reservation_lab.db.storage import Store
+from reservation_lab.runtime.worker import Worker
 
 
 class StubMail:
@@ -89,20 +90,6 @@ class MailTests(unittest.TestCase):
         self.assertEqual(reply['references'],[first['email_message_id'],incoming['message_id']])
         self.assertNotIn(second['email_message_id'],reply['references'])
 
-    def test_existing_email_chain_keeps_its_original_subject(self):
-        self.service.deliver(self.message['id'])
-        conversation=self.store.get('conversations',self.conversation['id'])
-        conversation.pop('email_subject',None)
-        self.store.put('conversations',conversation)
-        original=self.store.get('messages',self.message['id'])
-        original.update(subject='Reservation at Lake',sent_subject='Reservation at Lake')
-        self.store.put('messages',original)
-        with self.store.transaction() as conn:
-            followup=self.service._queue_message(conn,conversation['id'],'Please confirm.','legacy-followup')
-        self.service.deliver(followup['id'])
-        self.assertEqual(self.transport.sent[-1]['subject'],'Reservation at Lake')
-        self.assertEqual(self.transport.sent[-1]['in_reply_to'],original['email_message_id'])
-
     def test_opening_subject_and_message_id_survive_a_failed_send(self):
         self.transport.failure=DeliveryFailed('not submitted')
         with self.assertRaises(RuntimeError): self.service.deliver(self.message['id'])
@@ -114,25 +101,12 @@ class MailTests(unittest.TestCase):
         self.assertFalse(retry.get('in_reply_to'))
         self.assertFalse(retry.get('references'))
 
-    def test_queued_opening_from_before_upgrade_starts_a_fresh_chain(self):
-        conversation=self.store.get('conversations',self.conversation['id'])
-        conversation.pop('email_subject',None)
-        self.store.put('conversations',conversation)
-        message=dict(self.message,subject='Reservation at Lake',
-                     in_reply_to='<old-opening@example.test>',references=['<old-opening@example.test>'])
-        self.store.put('messages',message)
-        self.service.deliver(message['id'])
-        sent=self.transport.sent[0]
-        self.assertEqual(sent['subject'],'Reservation at Lake — opening 1')
-        self.assertFalse(sent.get('in_reply_to'))
-        self.assertFalse(sent.get('references'))
-
     def test_new_openings_have_no_reply_headers_in_smtp_messages(self):
         settings=MailSettings.from_env({'MAIL_USER':'app@example.test','MAIL_PASSWORD':'synthetic'})
         self.service.mail_transport=SMTPIMAPTransport(settings)
         self.service.provider.expose({'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03'})
         self.service.poll()
-        with patch('reservation_lab.mail.smtplib.SMTP_SSL') as factory:
+        with patch('reservation_lab.clients.mail.smtplib.SMTP_SSL') as factory:
             factory.return_value.send_message.return_value={}
             for message in self.store.list('messages'):
                 self.service.deliver(message['id'])
@@ -338,7 +312,7 @@ class MailTests(unittest.TestCase):
         self.assertEqual(entry['email']['direction'],'outbound')
         self.assertIn('Accepted by mail server',entry['email']['status'])
 
-    def test_received_and_historical_event_link_show_the_exact_matching_reply(self):
+    def test_received_log_keeps_the_exact_matching_reply(self):
         self.service.deliver(self.message['id'])
         incoming=self.incoming(body='Please wait.\n> quoted text',subject='Re: Lake visit')
         self.transport.incoming=[incoming]
@@ -348,20 +322,15 @@ class MailTests(unittest.TestCase):
         self.assertEqual(entry['email']['body'],incoming['body'])
         self.assertEqual(entry['email']['subject'],'Re: Lake visit')
         self.assertEqual(entry['email']['from'],'rwen6228@gmail.com')
-        # Older persisted logs have an event link but no direct message ID.
-        old=self.store.get('daemon_logs',entry['id']); old['details'].pop('message_id')
-        old['message']='Received email reply; agent event queued'
-        self.store.put('daemon_logs',old)
         self.service.reply(self.conversation['id'],'Different later message')
-        old_view=next(e for e in self.service.snapshot()['daemon_logs'] if e['id']==entry['id'])
-        self.assertEqual(old_view['email']['body'],incoming['body'])
-        self.assertIn('fetched from mailbox',old_view['message'])
-        self.assertNotIn('body',old['details'])
+        saved=next(e for e in self.service.snapshot()['daemon_logs'] if e['id']==entry['id'])
+        self.assertEqual(saved['email']['body'],incoming['body'])
+        self.assertNotIn('body',saved['details'])
 
     def test_unlinked_received_log_does_not_invent_agent_queue_or_contents(self):
         self.store.log('email_received','Received email reply with invalid content',{'reason_code':'invalid_content'})
         row=next(e for e in self.service.snapshot()['daemon_logs'] if e['kind']=='email_received')
-        self.assertEqual(row['message'],'Incoming email fetched from mailbox')
+        self.assertEqual(row['message'],'Received email reply with invalid content')
         self.assertNotIn('email',row)
 
     def test_reply_subject_rejects_header_injection(self):
@@ -460,7 +429,7 @@ class MailTests(unittest.TestCase):
         mail['Message-ID']='<unsafe-reply@example.test>'; mail['In-Reply-To']=outgoing['in_reply_to'][0]
         mail.set_content('Stop before booking.\x00')
         raw=mail.as_bytes(); headers=raw.split(b'\n\n')[0]+b'\n\n'
-        with patch('reservation_lab.mail.imaplib.IMAP4_SSL') as factory:
+        with patch('reservation_lab.clients.mail.imaplib.IMAP4_SSL') as factory:
             imap=factory.return_value; imap.select.return_value=('OK',[b'1'])
             imap.response.side_effect=lambda name: ('OK',[b'1' if name=='UIDVALIDITY' else b'24'])
             def uid(command,*args):
@@ -512,7 +481,7 @@ class NetworkBoundaryTests(unittest.TestCase):
                 'in_reply_to':'<old@reservation-lab.local>','references':['<old@reservation-lab.local>']}
 
     def test_smtp_tls_headers_and_acceptance_are_real_adapter_calls(self):
-        with patch('reservation_lab.mail.smtplib.SMTP_SSL') as factory:
+        with patch('reservation_lab.clients.mail.smtplib.SMTP_SSL') as factory:
             smtp=factory.return_value; smtp.send_message.return_value={}
             result=SMTPIMAPTransport(self.settings()).send(self.outbound())
             self.assertEqual(result,{'status':'smtp_accepted'})
@@ -526,18 +495,18 @@ class NetworkBoundaryTests(unittest.TestCase):
             smtp.close.assert_called_once()
 
     def test_pre_submission_failure_and_lost_acceptance_are_different(self):
-        with patch('reservation_lab.mail.smtplib.SMTP_SSL') as factory:
+        with patch('reservation_lab.clients.mail.smtplib.SMTP_SSL') as factory:
             factory.return_value.login.side_effect=OSError('secret user and password')
             with self.assertRaises(DeliveryFailed) as result:
                 SMTPIMAPTransport(self.settings()).send(self.outbound())
             self.assertNotIn('secret',str(result.exception))
             factory.return_value.send_message.assert_not_called()
-        with patch('reservation_lab.mail.smtplib.SMTP_SSL') as factory:
+        with patch('reservation_lab.clients.mail.smtplib.SMTP_SSL') as factory:
             factory.return_value.send_message.side_effect=OSError('connection lost')
             with self.assertRaises(DeliveryUnknown): SMTPIMAPTransport(self.settings()).send(self.outbound())
 
     def test_mail_check_authenticates_without_submitting_or_reading_mail(self):
-        with patch('reservation_lab.mail.smtplib.SMTP_SSL') as smtp, patch('reservation_lab.mail.imaplib.IMAP4_SSL') as imap:
+        with patch('reservation_lab.clients.mail.smtplib.SMTP_SSL') as smtp, patch('reservation_lab.clients.mail.imaplib.IMAP4_SSL') as imap:
             SMTPIMAPTransport(self.settings()).check_connection()
             smtp.return_value.login.assert_called_once()
             imap.return_value.login.assert_called_once()
@@ -555,7 +524,7 @@ class NetworkBoundaryTests(unittest.TestCase):
         raw=incoming.as_bytes()
         unrelated=b'From: other@example.test\r\nMessage-ID: <unrelated>\r\n\r\n'
         echo=b'From: yoinker.reservations@gmail.com\r\nIn-Reply-To: <out@reservation-lab.local>\r\nX-Reservation-Lab: outbound\r\n\r\n'
-        with patch('reservation_lab.mail.imaplib.IMAP4_SSL') as factory:
+        with patch('reservation_lab.clients.mail.imaplib.IMAP4_SSL') as factory:
             imap=factory.return_value; imap.select.return_value=('OK',[b'3'])
             imap.response.side_effect=lambda name: ('OK',[b'42' if name=='UIDVALIDITY' else b'4'])
             def uid(command,*args):
@@ -587,7 +556,7 @@ class NetworkBoundaryTests(unittest.TestCase):
             self.assertEqual(bootstrap[0]['uid'],3)
 
     def test_uid_search_windows_and_empty_gaps_advance_with_bounded_requests(self):
-        with patch('reservation_lab.mail.imaplib.IMAP4_SSL') as factory:
+        with patch('reservation_lab.clients.mail.imaplib.IMAP4_SSL') as factory:
             imap=factory.return_value; imap.select.return_value=('OK',[b'0'])
             imap.response.side_effect=lambda name: ('OK',[b'42' if name=='UIDVALIDITY' else b'999999999'])
             imap.uid.return_value=('OK',[b''])
@@ -601,7 +570,7 @@ class NetworkBoundaryTests(unittest.TestCase):
 
     def test_oversized_related_email_keeps_routing_without_downloading_body(self):
         header=b'From: rwen6228@gmail.com\r\nMessage-ID: <oversize>\r\nIn-Reply-To: <out@reservation-lab.local>\r\n\r\n'
-        with patch('reservation_lab.mail.imaplib.IMAP4_SSL') as factory:
+        with patch('reservation_lab.clients.mail.imaplib.IMAP4_SSL') as factory:
             imap=factory.return_value; imap.select.return_value=('OK',[b'1'])
             imap.response.side_effect=lambda name: ('OK',[b'42' if name=='UIDVALIDITY' else b'2'])
             imap.uid.side_effect=lambda command,*args: ('OK',[b'1']) if command=='search' else ('OK',[(b'1 BODY[HEADER]',header),b' RFC822.SIZE 900000)'])

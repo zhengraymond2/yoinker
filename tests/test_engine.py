@@ -1,15 +1,15 @@
 """Offline state-machine tests; fixture decisions do not test LLM language quality."""
-from reservation_lab.mail import SimulatedMailTransport
+from reservation_lab.clients.mail import SimulatedMailTransport
 import copy
 import tempfile
 import unittest
 from pathlib import Path
 
-from reservation_lab.storage import Store
+from reservation_lab.db.storage import Store
 from reservation_lab.provider import FakeReservationClient
 from reservation_lab.service import Service
 from reservation_lab.agent import Agent, ScriptedModel, TOOL_SCHEMAS
-from reservation_lab.worker import Worker
+from reservation_lab.runtime.worker import Worker
 
 
 class FixedClock:

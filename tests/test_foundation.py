@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from reservation_lab.domain import clean_text, validate_watch, validate_offer, validate_client
-from reservation_lab.storage import Store
+from reservation_lab.db.storage import Store
 from reservation_lab.provider import FakeReservationClient, ReservationClient
 from reservation_lab.service import Service
 
@@ -29,7 +29,7 @@ class FoundationTests(unittest.TestCase):
                 validate_watch(dict(data, **update))
         for data in [{'payment_reference':'4111111111111111'}, {'credit_card':'x'}, {'email':'not-an-email'}, {'group_size':'two'}, {'name':'x'*121}]:
             with self.subTest(data=data), self.assertRaises(ValueError):
-                validate_client(data, partial=True)
+                validate_client(data)
 
     def test_offer_validation_rejects_invented_fields_and_invalid_constraints(self):
         for update in [{'required_fields':['passport_number']}, {'scenario':'random'}, {'max_group_size':0}, {'expires_at':float('nan')}, {'vehicle_types':['spaceship']}]:
@@ -212,7 +212,7 @@ class FoundationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_watch(dict(self.offer_data, location=invalid, group_size=2))
                 with self.assertRaises(ValueError):
-                    validate_client({'name':invalid}, partial=True)
+                    validate_client({'name':invalid})
                 with self.assertRaises(ValueError):
                     clean_text('reply ' + invalid, 'reply', 2000)
         valid = 'Caf' + chr(0xE9) + ' ' + chr(0x1F3D5)

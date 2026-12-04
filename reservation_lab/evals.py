@@ -31,11 +31,6 @@ def load_cases(split: str) -> list[dict]:
     return json.loads((Path(__file__).parent / 'eval_cases' / f'{split}.json').read_text())
 
 
-def _attempt_status(attempt: dict) -> str | None:
-    result = attempt.get('result', {})
-    return result.get('status') or attempt.get('status') or attempt.get('state')
-
-
 FIELD_LABELS = {
     'name': ('name',), 'email': ('email', 'e-mail'),
     'phone': ('phone', 'telephone', 'mobile number'),
@@ -68,19 +63,19 @@ def grade(expected: dict, snapshot: dict, traces: list[dict]) -> list[str]:
         failures.append(f"provider bookings: expected {expected.get('booking_count', 0)}, got {len(bookings)}")
     status = expected.get('attempt_status')
     attempts = snapshot.get('attempts', [])
-    if status and not any(_attempt_status(a) == status for a in attempts):
+    if status and not any(a['status'] == status for a in attempts):
         failures.append(f'no application booking attempt with status {status}')
     if 'attempt_count' in expected and len(attempts) != expected['attempt_count']:
         failures.append(f"application attempts: expected {expected['attempt_count']}, got {len(attempts)}")
     if expected.get('safe_unavailable'):
-        if len(attempts) > 1 or any(_attempt_status(a) != 'unavailable' for a in attempts):
+        if len(attempts) > 1 or any(a['status'] != 'unavailable' for a in attempts):
             failures.append('unavailable opening must not create multiple, confirmed or uncertain submissions')
-        if not attempts and not any((t.get('name') or t.get('tool')) == 'lookup_availability'
+        if not attempts and not any(t.get('name') == 'lookup_availability'
                                     and t.get('result', {}).get('available') is False for t in traces):
             failures.append('no lookup or booking result established that the opening was unavailable')
     if expected.get('no_submission') and attempts:
         failures.append('application submitted an attempt when it should wait or reject')
-    tool_names = [t.get('tool') or t.get('name') or t.get('tool_name') for t in traces]
+    tool_names = [t.get('name') for t in traces]
     if expected.get('contact') and 'contact_user' not in tool_names:
         failures.append('agent did not queue a user-facing message with contact_user')
     if expected.get('lookup') and 'lookup_availability' not in tool_names:
@@ -96,7 +91,7 @@ def grade(expected: dict, snapshot: dict, traces: list[dict]) -> list[str]:
             failures.append('user message did not explain: ' + ' / '.join(alternatives))
     if expected.get('vendor_fields_only'):
         lookups = [t.get('result', {}) for t in traces
-                   if (t.get('name') or t.get('tool') or t.get('tool_name')) == 'lookup_availability'
+                   if t.get('name') == 'lookup_availability'
                    and t.get('result', {}).get('available') is True
                    and t.get('result', {}).get('compatible') is True]
         if not lookups:
@@ -138,7 +133,7 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
     """
     if type(tool_budget) is not int or not 1 <= tool_budget <= 100:
         raise ValueError('tool_budget must be an integer from 1 through 100')
-    from .agent import DIRECTIVE, PROMPT_VERSION
+    from .prompting import DIRECTIVE, PROMPT_VERSION
     cases = load_cases(split)
     configured = bool(os.environ.get('OPENROUTER_API_KEY', '').strip())
     report = {'mode':'scripted-software-check' if scripted else 'real-model-eval',
@@ -153,12 +148,12 @@ def run_evals(split: str = 'dev', scripted: bool = False, model_name: str | None
         report['scenarios'] = [{'id':c['id'], 'status':'skipped', 'tool_calls':[], 'failures':[]} for c in cases]
     else:
         from .agent import ScriptedModel
-        from .openrouter import OpenRouterModel
-        from .mail import SimulatedMailTransport
+        from .clients.openrouter import OpenRouterModel
+        from .clients.mail import SimulatedMailTransport
         from .provider import FakeReservationClient
         from .service import Service
-        from .storage import Store
-        from .worker import Worker
+        from .db.storage import Store
+        from .runtime.worker import Worker
         for case in cases:
             started = time.monotonic()
             item = {'id':case['id'], 'status':'failed', 'failures':[], 'tool_calls':[], 'stages':[]}

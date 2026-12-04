@@ -64,15 +64,15 @@ def _dates(result):
         raise ValueError('location is required')
 
 
-def validate_client(data, partial=False):
+def validate_client(data):
     """Validate known client details and return only supplied keys.
 
     ``data`` is an object of name (<=120), email (<=254), phone (<=40),
     group_size (integer 1..20), vehicle_type (tent/car/rv), vehicle_length
     (integer 0..60 feet), arrival_time (HH:MM), or payment_reference
     (``test_`` plus 1..76 ASCII letters/digits/underscores/hyphens).
-    Empty strings represent unknown optional text fields. ``partial=True``
-    explicitly marks an update; neither mode invents missing client fields.
+    Empty strings represent unknown optional text fields. Missing fields are
+    left out, so the same validator handles both initial details and updates.
     """
     result = _mapping(data, CLIENT_FIELDS)
     limits = {'name':120, 'email':254, 'phone':40, 'address':1000, 'payment_reference':81, 'arrival_time':5}

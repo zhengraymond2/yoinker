@@ -6,11 +6,11 @@ import unittest
 from pathlib import Path
 
 from reservation_lab.agent import Agent, ScriptedModel, TOOL_SCHEMAS
-from reservation_lab.mail import SimulatedMailTransport
+from reservation_lab.clients.mail import SimulatedMailTransport
 from reservation_lab.prompting import compose_prompt, prompt_paths
 from reservation_lab.provider import FakeReservationClient
 from reservation_lab.service import Service
-from reservation_lab.storage import Store
+from reservation_lab.db.storage import Store
 
 
 WATCH = dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03', group_size=2)

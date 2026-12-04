@@ -1,17 +1,15 @@
-from reservation_lab.mail import SimulatedMailTransport
 """Durable daemon activity tests. Scripted runs test software, not LLM quality."""
-from contextlib import closing
 import json
 from pathlib import Path
-import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from reservation_lab.clients.mail import SimulatedMailTransport
 from reservation_lab.agent import Agent, ScriptedModel
 from reservation_lab.provider import FakeReservationClient
 from reservation_lab.service import Service
-from reservation_lab.storage import Store
+from reservation_lab.db.storage import Store
 
 
 class LogTests(unittest.TestCase):
@@ -22,11 +20,8 @@ class LogTests(unittest.TestCase):
         self.now = 2000000000.0
         self.store = Store(self.path, clock=lambda: self.now)
 
-    def test_logs_migrate_existing_store_and_persist_ordered_bounded_history(self):
-        # The database existed before logging was added and still contains state.
+    def test_logs_persist_ordered_bounded_history_across_restarts(self):
         self.store.put('watches', {'id':'preserved'})
-        with closing(sqlite3.connect(self.path)) as connection:
-            connection.execute('DROP TABLE IF EXISTS daemon_logs')
         reopened = Store(self.path, clock=lambda: self.now)
         first = reopened.log('watch_created', 'Watch created', {'watch_id':'preserved'}, key='watch:preserved')
         self.now += 1

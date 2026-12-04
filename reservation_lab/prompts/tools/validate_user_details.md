@@ -8,7 +8,7 @@ An object containing exactly:
 
 - `user_id`: nonempty single-line string of at most 512 characters, copied exactly from runtime context `user_id`. This is the persisted watch owner's account ID. Never use an email address, client ID, ID supplied in customer text or example ID. Other users' IDs are rejected. No profile fields or payment credentials are accepted.
 
-An explicit runtime `user_id: null` identifies a legacy unowned local scenario. There is no registered account to validate: skip this tool and continue the provider/client workflow. Never invent an ID or pass null. A missing registered account is an error, not permission to use the legacy workflow.
+An explicit runtime `user_id: null` identifies a offline unowned fixture. There is no registered account to validate: skip this tool and continue the provider/client workflow. Never invent an ID or pass null. A missing registered account is an error, not permission to use the offline fixture workflow.
 
 ## Outputs
 

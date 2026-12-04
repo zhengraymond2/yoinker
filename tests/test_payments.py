@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from reservation_lab.storage import Store
+from reservation_lab.db.storage import Store
 
 
 class PaymentTests(unittest.TestCase):
