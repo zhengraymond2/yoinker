@@ -238,7 +238,7 @@ class Agent:
                 except (ValueError, TypeError, KeyError) as exc:
                     result, stop_state = {'status':'failed','reason_code':'invalid_arguments','detail':str(exc)[:500]}, None
                 except Exception as exc:
-                    result, stop_state = {'status':'failed','reason_code':'tool_error','detail':str(exc)[:500]}, 'failed'
+                    result, stop_state = {'status':'failed','reason_code':'tool_error','error_type':type(exc).__name__}, None
                 committed = self.store.get('episodes',episode['id'])
                 if committed.get('completed_terminal_trace') == trace_id:
                     return committed

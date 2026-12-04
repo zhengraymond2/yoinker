@@ -124,5 +124,28 @@ class AgentWorkflowTests(unittest.TestCase):
         self.assertIn('latest_email.body',evidence['quote'].get('description',''))
         self.assertIn('conditions',evidence['quote'].get('description',''))
 
+    def test_unexpected_read_failure_is_sanitized_and_returned_to_the_model(self):
+        event=self.event()
+        Agent(self.store,self.service.provider,ScriptedModel()).run(self.conversation['id'],event['id'])
+        for message in self.store.list('messages'):self.service.deliver(message['id'])
+        reply=self.service.reply(self.conversation['id'],'Can you check the opening?')
+        def unavailable(*args):raise RuntimeError('sensitive-marker')
+        self.service.provider.lookup_availability=unavailable
+        seen=[]
+        class RespondToFailure:
+            def respond(self,context,history,tools):
+                results=[h for h in history if h.get('type')=='tool']
+                if not results:
+                    return {'calls':[{'id':'read','name':'lookup_availability','arguments':{'offer_id':context['offer']['id'],'client':context['client']}}]}
+                seen.append(results[-1]['result'])
+                return {'calls':[{'id':'respond','name':'contact_user','arguments':{'message':'I could not check Cove just now. Please try again later.','outcome':'failed'}}]}
+        result=Agent(self.store,self.service.provider,RespondToFailure()).run(self.conversation['id'],reply['id'])
+        self.assertEqual(result['state'],'failed')
+        self.assertEqual(seen,[{'status':'failed','reason_code':'tool_error','error_type':'RuntimeError'}])
+        self.assertNotIn('sensitive-marker',str(self.store.list('episodes'))+str(self.store.list('traces')))
+        queued=[m for m in self.store.list('messages') if m['status']=='queued']
+        self.assertEqual([m['body'] for m in queued],['I could not check Cove just now. Please try again later.'])
+        self.assertEqual(self.service.provider.bookings(),[])
+
 
 if __name__=='__main__':unittest.main()
