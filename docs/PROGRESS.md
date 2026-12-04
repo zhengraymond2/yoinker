@@ -172,3 +172,74 @@ the ambiguity case was made explicitly ambiguous, and development cases were
 added. V4 scores are therefore not a direct comparison with earlier runs. No
 prompt or rubric was tuned against the held-out wording flag. Eval email
 transport was simulated throughout, and no test email was sent to Gmail.
+
+## Model-owned workflow and prompt navigation
+
+Production code no longer builds opening notices, profile reminders, booking
+status responses or fallback customer emails. `primary.md` is the sole initial
+system prompt. The model selects watch/email/reservation/outcome/recovery
+guidance through `open_prompt`; that guide's documented tools become available
+on the next turn. Opened resource hashes are durable episode evidence. Tool
+exposure is frozen per model response, preventing a batched navigation call
+from unlocking an unread action in the same response. All actions share the
+configured budget.
+
+`make_booking` returns structured facts to the model and continues the episode.
+The model writes `contact_user(message, outcome)` or chooses
+`finish(outcome, reason)` without email. Both terminal actions commit with their
+tool evidence; only the former queues a message. Mechanical stops for missing
+models, model failures, exhausted budgets, deletion, supersession or interrupted
+execution persist recovery state without inventing an email. Unexpected tool
+errors return sanitized structured information to the model. Booking truth,
+authorization provenance, ownership and duplicate-submission checks remain
+ordinary code. Scripted decisions and fixed software-fixture wording live only
+in the explicitly selected `scripted.py` driver.
+
+Context now includes source events, triggers, same-watch event/thread history,
+safe profile details, known attempts and prior execution summaries. An operator
+resume carries its previous state; the model can infer recovery without Python
+choosing its stage. Account setup and opening detection queue agent events
+instead of authored email. The concurrent infrastructure reorganization into
+`clients/`, `db/`, `runtime/` and `web/` was preserved and merged.
+
+Final verification passed 221 Python software tests with ResourceWarning errors,
+six JavaScript checks, syntax/compilation and installed-wheel imports/resources.
+Independent review approved the implementation. Scripted development/held-out
+checks are software evidence only, not model-quality measurements.
+
+Real OpenRouter development runs exposed initial silent-notification and prompt
+discovery failures. Their original reports remain in ignored `eval-results/`.
+Development fixes clarified notification duties, exact date/evidence copying,
+waiting outcomes and resource-based tool disclosure. Prompts were then frozen.
+The mini model's frozen held-out run made an incorrect booking after an ambiguous
+reply; that actual failure remains recorded in
+`openrouter-v6-frozen-heldout.json`. No parser or canned response was introduced
+to conceal it.
+
+Using the same frozen prompts, real `openai/gpt-4.1` runs passed 6/7 development
+and 3/5 held-out scenarios automatically. The three remaining automatic flags
+were literal-message checks: the model accurately explained a declined payment
+method, a site accommodating four rather than eight people, and a lost provider
+response whose success could not be determined. Corresponding provider/application
+state and messages were manually inspected; the failed automated grades were
+kept unchanged. The ambiguous reply correctly produced clarification and zero
+booking attempts/provider bookings. Reports preserve tool calls, actual model
+turns observing booking results, entry/opened-prompt hashes, timing and usage:
+`openrouter-v6-gpt41-dev.json` (64 calls, 83.11 seconds) and
+`openrouter-v6-gpt41-heldout.json` (40 calls, 52.49 seconds).
+
+Two additional real GPT-4.1 registered-profile probes passed: missing payment
+readiness led to a model-authored profile request and `waiting_information`;
+a ready profile finished `waiting_for_opening` without email. Both used three
+calls and made no booking attempts. Their report is
+`openrouter-v6-gpt41-profile-probes.json`. Earlier mini-profile probe results,
+including its literal `/profile` grading flag, remain separate.
+
+Local `OPENROUTER_MODEL` is now `openai/gpt-4.1`; credentials were unchanged and
+remain outside Git. Model selection used the observed comparison cases, so these
+are bounded regression observations, not a fresh unseen estimate after model
+selection. No prompt or grading rule was tuned to the held-out wording flags.
+[OpenRouter's model documentation](https://openrouter.ai/openai/gpt-4.1) confirms
+the supported tool-calling model. All eval email/provider/payment effects were
+simulated; only model requests used the network. The local app and worker were
+restarted using the existing database and verified healthy.
