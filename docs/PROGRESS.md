@@ -131,3 +131,44 @@ details, fully gray removed-opening rows, rendered email contents, and advancing
 local refresh timestamps. Temporary test data was isolated from the live database
 and sent no email. The live worker was restarted with the real OpenRouter model;
 real email remains configured, while reservation inventory/bookings remain fake.
+
+## Agent interpretation of email replies and modular prompts
+
+Reply bodies are now decoded and persisted intact, including signatures and
+quoted history. There is no body command parser, exact confirmation phrase,
+legacy command support, recipient migration or HTTP reply endpoint. The real
+OpenRouter agent receives the selected opening, original watch request, current
+client facts/version, full conversation history, latest email metadata and known
+booking attempts. It interprets intent and changed facts, validates facts through
+lookup, and supplies current email/version/quote evidence when requesting booking.
+Ordinary code enforces routing, sender ownership, freshness, validation, durable
+deduplication and submission constraints. Evidence is retained on attempts.
+
+The checked-in v4 system prompt composes `primary.md`, `email.md` and three tool
+guides from `reservation_lab/prompts/`. The email workflow has five few-shot
+examples; every tool guide has three. Other callers can select only the task and
+tool documentation they need. There are exactly three tools. Confirmed/uncertain
+follow-up emails also reach the agent; application guards and fallback messages
+preserve known outcomes and identify bookings belonging to another selected offer.
+Trusted newer emails with invalid content supersede older decisions without
+storing invalid body data. No compatibility aliases were added.
+
+All 136 software tests passed with ResourceWarning errors enabled. Compilation,
+JavaScript syntax and diff checks passed. A wheel was built and its composed
+prompt loaded outside the checkout. Independent review approved the final code.
+Scripted checks passed six development and five held-out scenarios; those are
+software checks only. Real evals never apply fixture extraction or consent flags.
+
+Real OpenRouter v4 runs used `openai/gpt-4.1-mini`: development passed 6/6
+(16 tool calls, 38.75 seconds); held-out passed 4/5 automatically (12 tool calls,
+27.62 seconds). The changed-group-size message rubric flagged the explanation
+that the site "accommodates up to four guests" and "cannot fit all of you
+together" when eight guests were requested. The agent performed a lookup,
+persisted `incompatible`, and created zero attempts/provider bookings. The raw
+failed grade remains unchanged. Reports with configuration, prompt hash, timing,
+usage and traces are in ignored `eval-results/openrouter-v4-dev.json` and
+`eval-results/openrouter-v4-heldout.json`. These cases now use raw email input;
+the ambiguity case was made explicitly ambiguous, and development cases were
+added. V4 scores are therefore not a direct comparison with earlier runs. No
+prompt or rubric was tuned against the held-out wording flag. Eval email
+transport was simulated throughout, and no test email was sent to Gmail.
