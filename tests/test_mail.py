@@ -254,7 +254,7 @@ class NetworkBoundaryTests(unittest.TestCase):
                 number,query=args
                 if query=='(BODY.PEEK[])': return 'OK',[(b'2 BODY[]',raw)]
                 content={b'1':unrelated,b'2':raw.split(b'\n\n')[0]+b'\n\n',b'3':echo}[number]
-                return 'OK',[(b'1 (RFC822.SIZE 200 BODY[HEADER]',content)]
+                return 'OK',[(b'1 (BODY[HEADER] {200}',content), b' RFC822.SIZE 200)']
             imap.uid.side_effect=uid
             transport=SMTPIMAPTransport(self.settings())
             # Existing app outbound IDs prevent first-success bootstrap from

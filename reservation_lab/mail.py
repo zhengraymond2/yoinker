@@ -295,7 +295,8 @@ class SMTPIMAPTransport:
                 if len(raw)>32768: records.append(record); continue
                 headers=BytesParser(policy=policy.default).parsebytes(raw)
                 refs=self._refs(headers)
-                size_match=re.search(rb'RFC822.SIZE\s+(\d+)',b' '.join(d[0] for d in data if isinstance(d,tuple)))
+                metadata=b' '.join(d[0] if isinstance(d,tuple) else d for d in data if isinstance(d,(tuple,bytes)))
+                size_match=re.search(rb'RFC822.SIZE\s+(\d+)',metadata)
                 if not size_match: break
                 if int(size_match[1])>MAX_EMAIL_BYTES or not known.intersection(refs): records.append(record); continue
                 if headers.get('X-Reservation-Lab')=='outbound' or str(headers.get('Auto-Submitted','no')).lower()!='no':
