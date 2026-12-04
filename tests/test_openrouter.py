@@ -48,10 +48,12 @@ class OpenRouterTests(unittest.TestCase):
             self.assertEqual(payload['model'],'anthropic/claude-sonnet-4')
             self.assertEqual({t['function']['name'] for t in payload['tools']},{'lookup_availability','contact_user','make_booking'})
             self.assertEqual(len(payload['tools']),3)
+            self.assertEqual(payload.get('tool_choice'),'required')
             self.assertNotIn('parallel_tool_calls',payload)
             self.assertEqual(opener.open.call_args.kwargs['timeout'],45)
             self.assertEqual(result['usage']['total_tokens'],16)
             self.assertEqual(model.configuration['provider'],'openrouter')
+            self.assertEqual(model.configuration.get('tool_choice'),'required')
             self.assertNotIn('test-router-key',repr(model.configuration))
 
     def test_default_model_request_keeps_supported_routing_parameters(self):
@@ -67,6 +69,7 @@ class OpenRouterTests(unittest.TestCase):
             self.assertNotIn('parallel_tool_calls',payload)
             self.assertEqual(payload['provider'],{'require_parameters':True})
             self.assertEqual(len(payload['tools']),3)
+            self.assertEqual(payload.get('tool_choice'),'required')
             self.assertEqual(model.configuration['application_tool_execution'],'serial')
             self.assertNotIn('parallel_tool_calls',model.configuration)
 
@@ -84,7 +87,10 @@ class OpenRouterTests(unittest.TestCase):
             history=[{'type':'model','output':first['output']},
                      {'type':'tool','call_id':'call-1','name':'lookup_availability','result':{'available':True}}]
             model.respond({'authorized':True},history,TOOL_SCHEMAS)
-            messages=json.loads(opener.open.call_args.args[0].data)['messages']
+            requests=[json.loads(call.args[0].data) for call in opener.open.call_args_list]
+            self.assertTrue(all(request.get('tool_choice')=='required' for request in requests))
+            self.assertTrue(all(len(request['tools'])==3 for request in requests))
+            messages=requests[-1]['messages']
             self.assertEqual(messages[2]['reasoning_details'],reasoning)
             self.assertEqual(messages[2]['tool_calls'],assistant['tool_calls'])
             self.assertEqual(messages[3]['role'],'tool')
