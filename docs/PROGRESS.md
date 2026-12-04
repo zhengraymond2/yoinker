@@ -83,3 +83,51 @@ processing was tested with controlled transport boundaries. The local worker
 currently uses the explicitly scripted model and real email transport; provider
 inventory and bookings remain simulated. Local credential values are not part
 of this report or Git history.
+
+## Customer-facing email and standardized OpenRouter prompt
+
+Opening notifications now contain only the location and readable dates. The
+technical reply footer, internal offer identifiers and simulation disclaimers
+are omitted from customer email. Exact outbound subject/body/client version are
+captured before SMTP submission; sent-event views show those contents, with an
+explicit legacy label when an older message lacks a send snapshot. Email and
+event disclosures remain independently open during one-second refresh. The log
+shows its last successful refresh in the browser's local timezone, including
+seconds and timezone.
+
+The normal daemon now uses the configured real OpenRouter model, selected by
+`OPENROUTER_MODEL`; `OPENROUTER_API_KEY` remains in ignored local configuration.
+The adapter uses exactly the three local tools and requires a tool action on
+each turn. It preserves continuation/reasoning metadata, usage and configuration,
+rejects nonfinite response data before persistence, and never silently substitutes
+a scripted runner. Friendly email consent is bound to the direct email parent
+and current client version; conditional, quoted, ambiguous and cross-reservation
+replies cannot authorize a booking.
+
+The canonical checked-in prompt is
+`reservation_lab/prompts/reservation_agent.md`, loaded as `DIRECTIVE` by
+`reservation_lab.agent`. Version `reservation-agent-v3-tool-contract` describes
+the application purpose, execution boundary, all three tools' input/output
+contracts, stopping outcomes, authorization and recovery. The runtime sends this
+resource as the system message; episode configuration records its version and
+hash. Tests capture the actual adapter request and verify the packaged resource,
+tool contracts and metadata. Wheel loading outside the checkout was verified.
+
+All 142 software tests passed with ResourceWarning handling enabled, along with
+compilation, JavaScript syntax and diff checks. Real OpenRouter development
+scenarios passed 3/3 using `openai/gpt-4.1-mini`; held-out scenarios passed 4/5
+automatically. The single held-out flag was the message keyword rubric in
+`changed-group-size`: the model explained that the site “can only accommodate
+up to 4 people” while the group was eight, stopped as incompatible and made zero
+application attempts/provider bookings. Manual inspection found the explanation
+valid; the automated failed result remains unchanged. Raw reports are local:
+`eval-results/openrouter-v3-dev.json` and `eval-results/openrouter-v3-heldout.json`.
+Earlier optional-tool-choice failures and the subsequent required-tool results
+are preserved separately. No prompt tuning was performed against held-out
+wording. These bounded observations do not establish general model quality.
+
+Browser checks verified dynamic insertion without reloading, preserved expanded
+details, fully gray removed-opening rows, rendered email contents, and advancing
+local refresh timestamps. Temporary test data was isolated from the live database
+and sent no email. The live worker was restarted with the real OpenRouter model;
+real email remains configured, while reservation inventory/bookings remain fake.
