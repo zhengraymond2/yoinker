@@ -110,12 +110,27 @@ class Agent:
             if watch['state'] == 'deleted':
                 state, message, preserve_conversation = 'watch_deleted', None, False
             if watch['state'] in {'confirmed','outcome_unknown','booking'} and state in {
-                    'model_error','model_unconfigured','stopped','budget_exhausted','failed'}:
+                    'model_error','model_unconfigured','stopped','budget_exhausted','failed','superseded'}:
                 preserve_conversation=True
-                known=('This reservation is already confirmed. No additional booking has been made.'
+                prior=next((a for a in self.store.list('attempts',conn)
+                    if (a.get('watch_id')==watch['id'] or a['conversation_id']==conversation['id'])
+                    and a['status'] in {'confirmed','submitted','outcome_unknown'}),None)
+                other=bool(prior and prior['offer_id']!=conversation['offer_id'])
+                if prior:
+                    episode['related_booking']=self._attempt_reference(prior)
+                    conversation['related_booking']=episode['related_booking']
+                known=('A different reservation for these dates is already confirmed. No additional booking has been made.'
+                       if other and watch['state']=='confirmed' else
+                       'A different reservation request for these dates has an uncertain outcome. A reservation may exist; no new submission will be made.'
+                       if other else
+                       'This reservation is already confirmed. No additional booking has been made.'
                        if watch['state']=='confirmed' else
                        'The existing reservation outcome is uncertain. A reservation may exist; no new submission will be made.')
-                message='I could not process your follow-up right now. '+known
+                conversation['state']='closed_other_offer' if other else 'confirmed' if watch['state']=='confirmed' else 'outcome_unknown'
+                self.store.put('conversations',conversation,conn)
+                prefix=('I received your newer message and will review it first. ' if state=='superseded' else
+                        'I could not process your follow-up right now. ')
+                message=prefix+known
             if not preserve_conversation:
                 conversation['state'] = state
                 if episode.get('related_booking'):
@@ -249,7 +264,7 @@ class Agent:
                         return self._stop(episode,stop_state,'I received your newer message before booking and will review it first. No booking has been made.',preserve_conversation=True)
                     if name == 'contact_user':
                         return self._stop(episode, stop_state)
-                    return self._stop(episode,stop_state,self._outcome_message(result))
+                    return self._stop(episode,stop_state,self._outcome_message(result,conversation['offer_id']))
         return self._stop(episode,'budget_exhausted','Your request is paused before completion. I will wait before taking any further action.')
 
     def _attempt_reference(self, attempt):
@@ -258,8 +273,12 @@ class Agent:
             reference['booking_id'] = attempt['result']['booking_id']
         return reference
 
-    def _outcome_message(self, result):
+    def _outcome_message(self, result, selected_offer_id=None):
         status = result.get('status','failed')
+        if result.get('reason_code')=='existing_attempt' and selected_offer_id and result.get('offer_id')!=selected_offer_id:
+            if status=='confirmed':
+                return 'A different reservation for these dates is already confirmed. No additional booking has been made.'
+            return 'A different reservation request for these dates has an uncertain outcome. A reservation may exist, so I will not make another booking until it is checked.'
         if status == 'confirmed':
             return 'Your reservation is confirmed.'
         if status == 'outcome_unknown':
@@ -294,6 +313,7 @@ class Agent:
             else: state = 'waiting_for_user'
             if context['watch_state'] in {'confirmed','outcome_unknown','booking'}:
                 prior=next((a for a in context['booking_attempts'] if a['status'] in {'confirmed','submitted','outcome_unknown'}),None)
+                if prior: episode['related_booking']=self._attempt_reference(prior)
                 state=('closed_other_offer' if prior and prior['offer_id']!=conversation['offer_id'] else
                        'outcome_unknown' if context['watch_state']=='booking' else context['watch_state'])
             result = {'status':'queued','conversation_id':conversation['id'],'reason_code':'message_queued'}
@@ -307,6 +327,7 @@ class Agent:
                 self.service._queue_message(conn,conversation['id'],message,'contact:'+episode['id'])
                 conversation = self.store.get('conversations',conversation['id'],conn)
                 conversation['state'] = state
+                if episode.get('related_booking'): conversation['related_booking']=episode['related_booking']
                 self.store.put('conversations',conversation,conn)
                 episode.update(state=state, ended_at=self.store.clock(),
                                completed_contact_trace=execution['trace_id'])
@@ -369,7 +390,7 @@ class Agent:
                 status='outcome_unknown' if terminal['status']=='submitted' else terminal['status']
                 episode['related_booking']=self._attempt_reference(terminal)
                 state='closed_other_offer' if terminal['offer_id']!=conversation['offer_id'] else status
-                return dict(terminal.get('result',{}),status=status,reason_code='existing_attempt'),state
+                return dict(terminal.get('result',{}),offer_id=terminal['offer_id'],status=status,reason_code='existing_attempt'),state
             if not isinstance(authorization,dict) or set(authorization)!={'message_id','client_version','quote'}:
                 raise ValueError('authorization requires message_id, client_version and quote')
             if type(authorization['client_version']) is not int or authorization['client_version']<1:

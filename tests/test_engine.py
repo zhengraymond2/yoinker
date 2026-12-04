@@ -133,6 +133,21 @@ class EngineTests(unittest.TestCase):
         event=self.service.reply(second['id'],'Book this too')
         episode=Agent(self.store,self.provider,ScriptedModel(authorize=True)).run(second['id'],event['id'])
         self.assertEqual(episode['state'],'closed_other_offer')
+        self.assertEqual(episode['related_booking']['offer_id'],self.offer['id'])
+        notice=next(m for m in self.store.list('messages') if m['status']=='queued')['body']
+        self.assertIn('different reservation',notice)
+        self.assertNotIn('Your reservation is confirmed',notice)
+        self.delivered()
+        followup=self.service.reply(second['id'],'What is happening with this opening?')
+        class Failing:
+            def respond(self,*args): raise RuntimeError('model unavailable')
+        failed=Agent(self.store,self.provider,Failing()).run(second['id'],followup['id'])
+        self.assertEqual(failed['state'],'model_error')
+        self.assertEqual(failed['related_booking']['offer_id'],self.offer['id'])
+        self.assertEqual(self.store.get('conversations',second['id'])['state'],'closed_other_offer')
+        notice=next(m for m in self.store.list('messages') if m['status']=='queued')['body']
+        self.assertIn('different reservation',notice)
+        self.assertNotIn('This reservation is already confirmed',notice)
         self.assertEqual(len(self.provider.bookings()),1)
         self.assertEqual(len(self.store.list('attempts')),1)
 
@@ -328,3 +343,50 @@ class EngineTests(unittest.TestCase):
                     self.assertNotIn('No reservation has been made',notice)
                     self.assertIn('already confirmed' if known=='confirmed' else 'may exist',notice)
                     self.assertEqual(len(self.store.list('attempts')),1)
+
+    def test_uncertain_sibling_guard_and_model_failure_refer_to_different_offer(self):
+        self.provider.remove(self.offer['id'])
+        details=dict(location='Lake',start_date='2035-07-01',end_date='2035-07-03',max_group_size=6,vehicle_types=['car'],required_fields=['name'],expires_at=self.clock()+1000)
+        lost=self.provider.expose(dict(details,scenario='response_lost'))
+        other=self.provider.expose(details)
+        self.service.poll()
+        self.offer=lost
+        self.conversation=next(c for c in self.store.list('conversations') if c['offer_id']==lost['id'])
+        second=next(c for c in self.store.list('conversations') if c['offer_id']==other['id'])
+        self.assertEqual(self.run_event(self.reply())['state'],'outcome_unknown')
+        self.delivered()
+        event=self.service.reply(second['id'],'Please reserve this other opening')
+        result=Agent(self.store,self.provider,ScriptedModel(authorize=True)).run(second['id'],event['id'])
+        self.assertEqual(result['state'],'closed_other_offer')
+        self.assertEqual(result['related_booking']['offer_id'],lost['id'])
+        notice=next(m for m in self.store.list('messages') if m['status']=='queued')['body']
+        self.assertIn('different reservation request',notice)
+        self.assertIn('uncertain',notice)
+        self.delivered()
+        followup=self.service.reply(second['id'],'Can you explain this other opening?')
+        result=Agent(self.store,self.provider,None).run(second['id'],followup['id'])
+        self.assertEqual(result['state'],'model_unconfigured')
+        self.assertEqual(result['related_booking']['offer_id'],lost['id'])
+        self.assertEqual(self.store.get('conversations',second['id'])['related_booking']['offer_id'],lost['id'])
+        self.assertEqual(self.store.get('conversations',second['id'])['state'],'closed_other_offer')
+        notice=next(m for m in self.store.list('messages') if m['status']=='queued')['body']
+        self.assertIn('different reservation request',notice)
+        self.assertIn('uncertain',notice)
+        self.assertNotIn('No reservation has been made',notice)
+        self.assertEqual(len(self.store.list('attempts')),1)
+        self.assertEqual(len(self.provider.bookings()),1)
+
+    def test_superseded_terminal_followup_preserves_known_outcome(self):
+        self.run_event(self.reply()); event=self.reply('What is my reservation status?')
+        service=self.service; cid=self.conversation['id']
+        class NewerMessage(ScriptedModel):
+            def respond(self,context,history,tools):
+                service.reply(cid,'Please review my newer question first')
+                return super().respond(context,history,tools)
+        result=self.run_event(event,model=NewerMessage())
+        self.assertEqual(result['state'],'superseded')
+        self.assertEqual(self.store.get('conversations',cid)['state'],'confirmed')
+        notice=next(m for m in self.store.list('messages') if m['status']=='queued')['body']
+        self.assertIn('already confirmed',notice)
+        self.assertNotIn('No booking has been made',notice)
+        self.assertEqual(len(self.store.list('attempts')),1)
