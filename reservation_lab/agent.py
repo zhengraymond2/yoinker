@@ -178,6 +178,23 @@ class Agent:
             conversation = self.store.get('conversations', conversation_id, conn)
             if not conversation:
                 raise ValueError('Unknown conversation')
+            # Recover submission uncertainty before terminal/deleted early exits:
+            # a watch tombstone must not leave a crashed submission in flight forever.
+            attempts = [a for a in self.store.list('attempts', conn)
+                        if a.get('watch_id')==conversation['watch_id'] or a['conversation_id']==conversation_id]
+            for attempt in attempts:
+                if attempt['status'] != 'submitted':
+                    continue
+                attempt.update(status='outcome_unknown', reason_code='interrupted_submission')
+                self.store.put('attempts', attempt, conn)
+                watch = self.store.get('watches', conversation['watch_id'], conn)
+                if watch['state'] != 'deleted':
+                    watch['state'] = 'outcome_unknown'
+                    self.store.put('watches', watch, conn)
+                self.store.log('booking_outcome_unknown', 'Booking outcome is unknown after an interrupted submission',
+                    {'attempt_id':attempt['id'], 'watch_id':conversation['watch_id'],
+                     'offer_id':attempt['offer_id'], 'reason_code':'interrupted_submission'},
+                    conn=conn, key='booking-outcome:'+attempt['id'])
             episode = next((e for e in self.store.list('episodes', conn) if e['event_id']==event_id), None)
             if episode and episode['state'] != 'running':
                 return episode
@@ -191,23 +208,10 @@ class Agent:
                 self.store.put('episodes', episode, conn)
         if self.store.get('watches', conversation['watch_id'])['state'] == 'deleted':
             return self._stop(episode, 'watch_deleted')
-        # A submitted attempt surviving restart may already exist at the provider.
-        attempts = [a for a in self.store.list('attempts') if a.get('watch_id')==conversation['watch_id'] or a['conversation_id']==conversation_id]
+        # A recovered unknown attempt may already exist at the provider.
         uncertain = next((a for a in attempts if a['status'] in {'submitted','outcome_unknown'}), None)
         confirmed = next((a for a in attempts if a['status']=='confirmed'), None)
         if uncertain:
-            if uncertain['status']=='submitted':
-                uncertain.update(status='outcome_unknown', reason_code='interrupted_submission')
-                with self.store.transaction() as conn:
-                    self.store.put('attempts', uncertain, conn)
-                    watch = self.store.get('watches', conversation['watch_id'], conn)
-                    if watch['state'] != 'deleted':
-                        watch['state'] = 'outcome_unknown'
-                        self.store.put('watches', watch, conn)
-                    self.store.log('booking_outcome_unknown', 'Booking outcome is unknown after an interrupted submission',
-                        {'attempt_id':uncertain['id'], 'watch_id':conversation['watch_id'],
-                         'offer_id':uncertain['offer_id'], 'reason_code':'interrupted_submission'},
-                        conn=conn, key='booking-outcome:'+uncertain['id'])
             return self._existing_attempt_stop(episode, conversation, uncertain)
         if confirmed:
             return self._existing_attempt_stop(episode, conversation, confirmed)

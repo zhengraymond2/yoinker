@@ -48,10 +48,12 @@ class LogTests(unittest.TestCase):
         self.assertIsNone(self.store.get('watches','rolled-back'))
         self.store.put('mail_receipts', {'id':'receipt-one','message_id':'mail-one'})
         self.store.put('mail_cursors', {'id':'mailbox-one','uid':1})
+        self.store.put('app_meta', {'id':'mail-worker','mode':'unconfigured'})
         self.store.reset()
         self.assertEqual(self.store.logs(), [])
         self.assertEqual(self.store.list('mail_receipts'), [])
         self.assertEqual(self.store.list('mail_cursors'), [])
+        self.assertEqual(self.store.list('app_meta'), [])
 
     def test_log_validation_and_secret_redaction(self):
         for kind, message in [('', 'Message'), ('bad kind', 'Message'), ('kind',''), ('kind','x'*1001), ('kind','\ud800')]:
@@ -168,6 +170,41 @@ class LogTests(unittest.TestCase):
         self.assertEqual(self.store.list('attempts'),[])
         self.assertEqual(self.store.list('traces'),[])
         self.assertEqual(provider.bookings(),[])
+
+    def test_deleted_watch_restart_recovers_submitted_attempt_without_resuming(self):
+        for already_stopped in [False, True]:
+            with self.subTest(already_stopped=already_stopped):
+                self.store.reset()
+                provider, conversation, event = self.booking_environment('success')
+                self.store.put('attempts', {'id':'interrupted','watch_id':conversation['watch_id'],
+                    'conversation_id':conversation['id'],'offer_id':conversation['offer_id'],
+                    'client_version':1,'status':'submitted'})
+                self.delete_fixture_watch(conversation)
+                if already_stopped:
+                    self.store.put('episodes', {'id':'stopped-before-recovery','event_id':event['id'],
+                        'conversation_id':conversation['id'],'state':'watch_deleted','tool_calls':0})
+                before_messages = self.store.list('messages')
+                calls = []
+                class Model:
+                    def respond(self, *args):
+                        calls.append(args)
+                        return {'calls':[]}
+                reopened = Store(self.path,clock=lambda:self.now)
+                with patch.object(provider,'make_booking',wraps=provider.make_booking) as booking:
+                    first = Agent(reopened,provider,Model()).run(conversation['id'],event['id'])
+                    second = Agent(reopened,provider,Model()).run(conversation['id'],event['id'])
+                self.assertEqual(first['state'],'watch_deleted')
+                self.assertEqual(second['state'],'watch_deleted')
+                self.assertEqual(calls, [])
+                booking.assert_not_called()
+                attempt = reopened.get('attempts','interrupted')
+                self.assertEqual(attempt['status'],'outcome_unknown')
+                self.assertEqual(attempt['reason_code'],'interrupted_submission')
+                self.assertEqual(reopened.get('watches',conversation['watch_id'])['state'],'deleted')
+                self.assertEqual(reopened.list('messages'),before_messages)
+                logs = [entry for entry in reopened.logs() if entry['kind']=='booking_outcome_unknown']
+                self.assertEqual(len(logs), 1)
+                self.assertEqual(logs[0]['details']['attempt_id'],'interrupted')
 
     def test_deleted_watch_during_model_decision_blocks_all_tools(self):
         for tool in ['lookup_availability','contact_user','make_booking']:
