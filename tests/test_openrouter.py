@@ -48,11 +48,27 @@ class OpenRouterTests(unittest.TestCase):
             self.assertEqual(payload['model'],'anthropic/claude-sonnet-4')
             self.assertEqual({t['function']['name'] for t in payload['tools']},{'lookup_availability','contact_user','make_booking'})
             self.assertEqual(len(payload['tools']),3)
-            self.assertFalse(payload['parallel_tool_calls'])
+            self.assertNotIn('parallel_tool_calls',payload)
             self.assertEqual(opener.open.call_args.kwargs['timeout'],45)
             self.assertEqual(result['usage']['total_tokens'],16)
             self.assertEqual(model.configuration['provider'],'openrouter')
             self.assertNotIn('test-router-key',repr(model.configuration))
+
+    def test_default_model_request_keeps_supported_routing_parameters(self):
+        module=self.adapter()
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test'},clear=True),patch.object(module,'build_opener') as factory:
+            factory.return_value.open.return_value=self.response()
+            model=module.OpenRouterModel()
+            model.respond({},[],TOOL_SCHEMAS)
+            payload=json.loads(factory.return_value.open.call_args.args[0].data)
+            self.assertEqual(payload['model'],'openai/gpt-4.1-mini')
+            # Neither advertised default-model endpoint lists this optional
+            # parameter; requiring support would filter out every provider.
+            self.assertNotIn('parallel_tool_calls',payload)
+            self.assertEqual(payload['provider'],{'require_parameters':True})
+            self.assertEqual(len(payload['tools']),3)
+            self.assertEqual(model.configuration['application_tool_execution'],'serial')
+            self.assertNotIn('parallel_tool_calls',model.configuration)
 
     def test_tool_calls_and_reasoning_are_replayed_with_matching_results(self):
         module=self.adapter()

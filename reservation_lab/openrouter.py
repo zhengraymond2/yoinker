@@ -51,6 +51,8 @@ class OpenRouterModel:
     never in persisted configuration or error text. Each request times out after
     45 seconds; response bodies are limited to 2 MiB. Assistant tool calls and
     provider reasoning metadata are preserved verbatim for subsequent turns.
+    Tool execution remains serial in the application; no provider-specific
+    parallel_tool_calls option is required for routing.
     """
     def __init__(self, model=None):
         token = os.environ.get('OPENROUTER_API_KEY', '').strip()
@@ -67,7 +69,7 @@ class OpenRouterModel:
         self.configuration = {'kind': 'real_model', 'provider': 'openrouter',
             'model': self.model, 'api_endpoint': ENDPOINT, 'prompt_version': PROMPT_VERSION,
             'directive_sha256': hashlib.sha256(DIRECTIVE.encode()).hexdigest(),
-            'parallel_tool_calls': False, 'max_tokens': 1800, 'timeout_seconds': 45}
+            'application_tool_execution': 'serial', 'max_tokens': 1800, 'timeout_seconds': 45}
 
     def respond(self, context: dict, history: list[dict], tools: list[dict]) -> dict:
         """Return requested calls, text, continuation output and available usage.
@@ -93,8 +95,7 @@ class OpenRouterModel:
             for key in ('name', 'description', 'parameters', 'strict') if key in tool}}
             for tool in tools]
         payload = {'model': self.model, 'messages': messages, 'tools': functions,
-                   'parallel_tool_calls': False, 'max_tokens': 1800,
-                   'provider': {'require_parameters': True}}
+                   'max_tokens': 1800, 'provider': {'require_parameters': True}}
         request = Request(ENDPOINT, data=json.dumps(payload, allow_nan=False).encode(),
             headers={'Authorization': 'Bearer ' + self._token,
                      'Content-Type': 'application/json', 'Accept': 'application/json'}, method='POST')
