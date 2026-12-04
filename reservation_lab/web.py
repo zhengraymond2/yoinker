@@ -72,7 +72,7 @@ def render(service, csrf_token, notice=''):
         edit_fields = '<p class="notice">This watch has a submitted or completed booking. Follow-up replies are read-only; details and authorization are preserved.</p>' if read_only else (
             '<label>Changed client details (JSON object, optional)<textarea name="client_updates" placeholder=\'{"phone":"+1 555 010 0123"}\'></textarea></label>'
             '<label class="check"><input type="checkbox" name="authorize" value="true">Authorize booking this offer using the current details</label>'
-            '<small>Text alone, including “book it,” does not authorize a reservation. Editing details requires fresh authorization and validation.</small>')
+            '<small>Text alone, including “book it,” does not authorize a reservation. Leaving this unchecked revokes earlier authorization. Editing details requires fresh authorization and validation.</small>')
         reply_form = form('/reply',f'<input type="hidden" name="conversation_id" value="{_e(c["id"])}"><input type="hidden" name="offer_id" value="{_e(c["offer_id"])}">'
             '<label>Your reply<textarea name="text" required maxlength="5000" placeholder="Ask a question or provide the missing information"></textarea></label>'
             + edit_fields + '<button>Send local reply</button>')

@@ -45,7 +45,7 @@ The UI is the main access point. Its **JSON state** link exposes the same local 
 | Expose opening | Fake provider controls → Expose an opening. Sets inventory constraints, vendor-required fields, expiry and deterministic scenario. |
 | Remove opening | Fake provider controls → Remove opening. Removes availability; any existing notification stays as history. |
 | Read inbox | Local inbox groups messages by offer-specific conversation. **Queued** means pending outbox work; **Delivered** means simulated transport completed; **Received** means a local user reply. |
-| Reply / edit client details | Reply in the correct thread. Optional JSON object supplies changed or missing fields. The checkbox authorizes only that offer with those current details. Updates require fresh validation. After submission or confirmation, follow-up replies are read-only; supplied edits/authorization are ignored and the existing result is reported. |
+| Reply / edit client details | Reply in the correct thread. Optional JSON object supplies changed or missing fields. The checkbox authorizes only that offer with those current details. Leaving it unchecked revokes earlier authorization on an active thread; checking it renews authorization for the current offer and details. Updates require fresh validation. The latest reply supersedes a stale in-flight agent decision before submission. After submission or confirmation, follow-up replies are read-only; supplied edits/authorization are ignored and the existing result is reported. |
 | Recover episode | Resume recoverable episode queues new durable work after model configuration, tool-budget exhaustion or interruption. Confirmed/uncertain attempts are protected against blind resubmission. |
 | Inspect booking and agent | History & traces shows application attempts, provider booking truth, episodes, model configuration, tool arguments/results, jobs and events. Provider truth is a debugging view, never model input. |
 | Reset scenario | Stop the worker, then use the reset confirmation checkbox or `python -m reservation_lab --db lab.sqlite reset`. Clears all application and provider data for repeatable experiments. |
@@ -136,7 +136,7 @@ Exactly three tools are exposed to the model:
 
 | Tool | Inputs / behavior |
 |---|---|
-| `lookup_availability` | `offer_id` string and `client` object containing the fields above (nullable unknown fields in strict model schema). Validates edits, fetches provider availability, compatibility, constraints and required/missing fields. Changed client data invalidates prior validation. |
+| `lookup_availability` | `offer_id` string and `client` object containing the fields above (nullable unknown fields in strict model schema). Validates edits, fetches provider availability, compatibility, constraints and required/missing fields. Changed client data invalidates prior validation. A newer reply supersedes stale in-flight decisions before submission. |
 | `contact_user` | `message` nonempty string, at most 5000 characters, attached by application code to the active conversation. Queues outgoing email, persists waiting/stopping state and ends the episode. |
 | `make_booking` | `offer_id` string; current client information comes from persisted application state. Ordinary application code checks ownership, explicit authorization, fresh validation and prior attempts, then revalidates at the provider. Structured result: `confirmed`, `needs_information`, `unavailable`, `payment_failed`, `failed` or `outcome_unknown`, with reason code/details. |
 
