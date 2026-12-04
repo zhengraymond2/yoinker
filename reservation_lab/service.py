@@ -132,6 +132,25 @@ class Service:
         settings = getattr(self.mail_transport, 'settings', None)
         return getattr(settings, 'mail_from', '') or (self.store.get('app_meta','daemon_runtime',conn) or {}).get('mail_from','')
 
+    def _conversation_subject(self, conn, conversation):
+        """Keep one subject per opening, retaining subjects of existing chains."""
+        if conversation.get('email_subject'):
+            return conversation['email_subject']
+        sent = [m for m in self.store.list('messages', conn)
+                if m.get('conversation_id') == conversation['id'] and m['direction'] == 'outbound'
+                and m['status'] in {'sent', 'delivered', 'sending', 'delivery_unknown'}]
+        if sent:
+            subject = sent[0].get('sent_subject') or sent[0]['subject']
+        else:
+            conversations = self.store.list('conversations', conn)
+            number = next(i for i, c in enumerate(conversations, 1) if c['id'] == conversation['id'])
+            watch = self.store.get('watches', conversation['watch_id'], conn)
+            location = ' '.join(watch['location'].split())[:140]
+            subject = f'Reservation at {location} — opening {number}'
+        conversation['email_subject'] = subject
+        self.store.put('conversations', conversation, conn)
+        return subject
+
     def _queue_message(self, conn, conversation_id, body, key):
         # Stable key also protects message insertion on repeated worker delivery.
         for existing in self.store.list('messages', conn):
@@ -142,7 +161,7 @@ class Service:
         client=self.store.get('clients',conversation['client_id'],conn)
         message = {'id': new_id(), 'conversation_id': conversation_id, 'direction': 'outbound',
                    'to':client['details'].get('email',''), 'sender':self._mailbox(conn),
-                   'subject':'Reservation at '+' '.join(watch['location'].split()),
+                   'subject':self._conversation_subject(conn, conversation),
                    'body': body, 'status': 'queued', 'created_at': self.store.clock(), 'dedupe_key': key,
                    'email_message_id': '<'+new_id()+'@reservation-lab.local>'}
         self.store.put('messages', message, conn)
@@ -232,16 +251,18 @@ class Service:
             recipient=user.get('email','') if user else client['details'].get('email','')
             if not recipient: raise ValueError('Watch email is required for delivery')
             prior=[m for m in self.store.list('messages',conn) if conversation and m['conversation_id']==conversation['id']
-                   and m['id']!=message_id and m.get('email_message_id') and m['status'] in {'sent','delivered'}]
+                   and m['id']!=message_id and m.get('email_message_id') and m['status'] in {'sent','delivered','received'}]
+            subject=self._conversation_subject(conn, conversation) if conversation else message['subject']
+            message.pop('in_reply_to', None)
+            message.pop('references', None)
             message.update(status='sending',to=recipient,sender=self._mailbox(conn),transport=self.mail_status['mode'],send_started_at=self.store.clock())
             if prior:
                 message['in_reply_to']=prior[-1]['email_message_id']
                 message['references']=[m['email_message_id'] for m in prior][-20:]
-            subject='Reservation at '+' '.join(watch['location'].split()) if conversation else message['subject']
             body=message['body']
             body=body.replace('\r\n','\n').replace('\r','\n')
             if not body.endswith('\n'): body+='\n'
-            message.update(sent_subject=subject,sent_body=body,client_version=client['version'])
+            message.update(subject=subject,sent_subject=subject,sent_body=body,client_version=client['version'])
             self.store.put('messages',message,conn)
             outgoing=dict(message,subject=subject,body=body)
         try:

@@ -51,12 +51,97 @@ class MailTests(unittest.TestCase):
         message=self.store.get('messages',self.message['id'])
         self.assertEqual(message['status'],'sent')
         self.assertEqual(len(self.transport.sent),1)
-        self.assertEqual(self.transport.sent[0]['subject'],'Reservation at Lake')
+        self.assertEqual(self.transport.sent[0]['subject'],'Reservation at Lake — opening 1')
         self.assertEqual(self.transport.sent[0]['body'],'Lake\nJuly 1, 2035 – July 3, 2035\n')
         for technical in ('AUTHORIZE','DETAILS','simulated','Reservation Lab',self.offer['id']):
             self.assertNotIn(technical,self.transport.sent[0]['body'])
         self.assertEqual(self.transport.sent[0]['to'],'rwen6228@gmail.com')
         self.assertTrue(any(l['kind']=='email_sent' for l in self.store.logs()))
+
+    def test_each_opening_starts_a_separate_email_chain(self):
+        self.service.deliver(self.message['id'])
+        self.service.provider.expose({'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03'})
+        self.assertEqual(self.service.poll(),1)
+        other=next(m for m in self.store.list('messages') if m['conversation_id']!=self.conversation['id'])
+        self.service.deliver(other['id'])
+        first, second=self.transport.sent
+        self.assertNotEqual(first['subject'],second['subject'])
+        self.assertNotEqual(first['email_message_id'],second['email_message_id'])
+        for message in (first, second):
+            self.assertFalse(message.get('in_reply_to'))
+            self.assertFalse(message.get('references'))
+        self.assertEqual(self.service.poll(),0)
+
+    def test_follow_up_replies_to_user_within_its_opening_chain(self):
+        incoming=self.incoming(subject='Re: '+self.store.get('messages',self.message['id'])['subject'])
+        self.transport.incoming=[incoming]
+        self.assertEqual(self.service.receive_emails(),1)
+        self.service.provider.expose({'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03'})
+        self.service.poll()
+        other=next(m for m in self.store.list('messages') if m['conversation_id']!=self.conversation['id'])
+        self.service.deliver(other['id'])
+        with self.store.transaction() as conn:
+            followup=self.service._queue_message(conn,self.conversation['id'],'What time will you arrive?','arrival-question')
+        self.service.deliver(followup['id'])
+        first, second, reply=self.transport.sent
+        self.assertEqual(reply['subject'],first['subject'])
+        self.assertEqual(reply['in_reply_to'],incoming['message_id'])
+        self.assertEqual(reply['references'],[first['email_message_id'],incoming['message_id']])
+        self.assertNotIn(second['email_message_id'],reply['references'])
+
+    def test_existing_email_chain_keeps_its_original_subject(self):
+        self.service.deliver(self.message['id'])
+        conversation=self.store.get('conversations',self.conversation['id'])
+        conversation.pop('email_subject',None)
+        self.store.put('conversations',conversation)
+        original=self.store.get('messages',self.message['id'])
+        original.update(subject='Reservation at Lake',sent_subject='Reservation at Lake')
+        self.store.put('messages',original)
+        with self.store.transaction() as conn:
+            followup=self.service._queue_message(conn,conversation['id'],'Please confirm.','legacy-followup')
+        self.service.deliver(followup['id'])
+        self.assertEqual(self.transport.sent[-1]['subject'],'Reservation at Lake')
+        self.assertEqual(self.transport.sent[-1]['in_reply_to'],original['email_message_id'])
+
+    def test_opening_subject_and_message_id_survive_a_failed_send(self):
+        self.transport.failure=DeliveryFailed('not submitted')
+        with self.assertRaises(RuntimeError): self.service.deliver(self.message['id'])
+        self.transport.failure=None
+        self.service.deliver(self.message['id'])
+        first, retry=self.transport.sent
+        self.assertEqual(first['subject'],retry['subject'])
+        self.assertEqual(first['email_message_id'],retry['email_message_id'])
+        self.assertFalse(retry.get('in_reply_to'))
+        self.assertFalse(retry.get('references'))
+
+    def test_queued_opening_from_before_upgrade_starts_a_fresh_chain(self):
+        conversation=self.store.get('conversations',self.conversation['id'])
+        conversation.pop('email_subject',None)
+        self.store.put('conversations',conversation)
+        message=dict(self.message,subject='Reservation at Lake',
+                     in_reply_to='<old-opening@example.test>',references=['<old-opening@example.test>'])
+        self.store.put('messages',message)
+        self.service.deliver(message['id'])
+        sent=self.transport.sent[0]
+        self.assertEqual(sent['subject'],'Reservation at Lake — opening 1')
+        self.assertFalse(sent.get('in_reply_to'))
+        self.assertFalse(sent.get('references'))
+
+    def test_new_openings_have_no_reply_headers_in_smtp_messages(self):
+        settings=MailSettings.from_env({'MAIL_USER':'app@example.test','MAIL_PASSWORD':'synthetic'})
+        self.service.mail_transport=SMTPIMAPTransport(settings)
+        self.service.provider.expose({'location':'Lake','start_date':'2035-07-01','end_date':'2035-07-03'})
+        self.service.poll()
+        with patch('reservation_lab.mail.smtplib.SMTP_SSL') as factory:
+            factory.return_value.send_message.return_value={}
+            for message in self.store.list('messages'):
+                self.service.deliver(message['id'])
+            emails=[call.args[0] for call in factory.return_value.send_message.call_args_list]
+        self.assertEqual(len(emails),2)
+        self.assertNotEqual(emails[0]['Subject'],emails[1]['Subject'])
+        for email in emails:
+            self.assertIsNone(email['In-Reply-To'])
+            self.assertIsNone(email['References'])
 
     def test_unknown_send_and_interrupted_send_never_resubmit(self):
         self.transport.failure=DeliveryUnknown('send response lost')
@@ -301,7 +386,7 @@ class MailTests(unittest.TestCase):
             followup=self.service._queue_message(conn,self.conversation['id'],'Please tell me your arrival time.','customer-question')
         self.service.deliver(followup['id'])
         self.assertEqual(self.transport.sent[-1]['body'],'Please tell me your arrival time.\n')
-        self.assertEqual(self.transport.sent[-1]['subject'],'Reservation at Lake')
+        self.assertEqual(self.transport.sent[-1]['subject'],self.transport.sent[0]['subject'])
         self.assertEqual(self.transport.sent[-1]['in_reply_to'],self.transport.sent[0]['email_message_id'])
 
     def test_scripted_authorization_request_uses_customer_language(self):
