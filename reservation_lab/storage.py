@@ -15,7 +15,7 @@ import uuid
 from .domain import clean_text
 
 RECORD_TABLES = ('watches', 'offers', 'clients', 'conversations', 'messages', 'attempts', 'traces', 'episodes',
-                 'daemon_logs', 'mail_receipts', 'mail_cursors')
+                 'daemon_logs', 'mail_receipts', 'mail_cursors', 'app_meta')
 PROVIDER_TABLES = ('provider_offers', 'provider_bookings', 'provider_submissions')
 
 
