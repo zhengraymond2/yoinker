@@ -51,3 +51,35 @@ decisions before an attempt is created. Unchecked normal replies revoke prior
 authorization. JSON reset requests require the Boolean value true; invalid
 confirmation types preserve existing state. Both findings were independently
 retested and approved.
+
+## Routed UI, email and administration revision
+
+Implemented `/home` for watch registration, `/log` for readable daemon activity,
+and `/admin/watches` for opening creation/list/removal and watch list/deletion.
+The fake inbox has been removed. Watch deletion stops pending work, preserves
+booking history and remains effective through model/provider races and restart.
+
+Real SMTP/IMAP transport now uses the dedicated application mailbox, separate
+from each watch's user recipient. Test/development recipient defaults to
+`rwen6228@gmail.com`; arbitrary watch emails remain supported. Offline transport
+requires explicit selection. Mail receipts, UID cursors, one-time migration and
+worker heartbeat are durable. Unknown SMTP outcomes do not automatically retry;
+matched recipient replies can reconcile them. Credentials stay in ignored local
+configuration and are omitted from status, logs and UI diagnostics.
+
+The integrated revision passed all 110 software tests with ResourceWarning
+handling enabled, compilation and diff checks, and all eight explicitly
+scripted software scenarios. An HTTP smoke test verified watch registration,
+opening creation/removal, watch row deletion, redirect targets and daemon log
+events in a temporary database with simulated email only. Independent review
+reproduced and approved fixes for IMAP response parsing/bounds, malformed-reply
+authorization/replay, migration scope, deleted-watch crash recovery and honest
+worker transport status.
+
+The running local app retained both existing watches. Live Gmail SMTP and IMAP
+authentication succeeded, and Gmail accepted two upgrade notifications through
+SMTP. No live recipient reply has been used as verification evidence; inbound
+processing was tested with controlled transport boundaries. The local worker
+currently uses the explicitly scripted model and real email transport; provider
+inventory and bookings remain simulated. Local credential values are not part
+of this report or Git history.
