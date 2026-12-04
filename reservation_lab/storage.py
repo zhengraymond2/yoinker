@@ -164,13 +164,18 @@ class Store:
 
         Return shape: id,kind,payload,key,created_at,job_id. Event payload is the
         worker job payload. ``conn`` joins an existing application transaction.
+        An existing unrelated job using this event's reserved key raises
+        ValueError atomically rather than silently replacing event work.
         """
         with self._using(conn) as connection:
             old = connection.execute('SELECT * FROM events WHERE dedupe_key=?', (key,)).fetchone()
             if old:
                 return self._event(old)
+            job_key = f'event:{key}'
+            if connection.execute('SELECT 1 FROM jobs WHERE dedupe_key=?', (job_key,)).fetchone():
+                raise ValueError('event job key conflicts with existing work')
             event_id = uuid.uuid4().hex
-            job_id = self.enqueue(kind, payload, f'event:{key}', connection)
+            job_id = self.enqueue(kind, payload, job_key, connection)
             connection.execute('INSERT INTO events(id,kind,payload,dedupe_key,created_at,job_id) VALUES (?,?,?,?,?,?)', (event_id,kind,json.dumps(payload, allow_nan=False),key,self.clock(),job_id))
             return self._event(connection.execute('SELECT * FROM events WHERE id=?', (event_id,)).fetchone())
 

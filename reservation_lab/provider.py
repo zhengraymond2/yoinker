@@ -108,11 +108,11 @@ class FakeReservationClient:
         reason = 'available'
         if not available:
             reason = 'offer_expired' if offer['expires_at'] <= self.store.clock() else 'offer_unavailable'
-        if client.get('group_size', 1) > offer['max_group_size']:
+        if 'group_size' in client and client['group_size'] > offer['max_group_size']:
             compatible, reason = False, 'group_size_exceeded'
-        elif client.get('vehicle_type', 'car') not in offer['vehicle_types']:
+        elif 'vehicle_type' in client and client['vehicle_type'] not in offer['vehicle_types']:
             compatible, reason = False, 'vehicle_type_incompatible'
-        elif client.get('vehicle_length', 0) > offer['max_vehicle_length']:
+        elif 'vehicle_length' in client and client['vehicle_length'] > offer['max_vehicle_length']:
             compatible, reason = False, 'vehicle_length_exceeded'
         elif offer['scenario'] == 'incompatible':
             compatible, reason = False, 'vendor_incompatible'

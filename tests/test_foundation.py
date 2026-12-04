@@ -125,6 +125,30 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(lookup['missing_fields'], ['group_size', 'vehicle_type', 'vehicle_length'])
         self.assertEqual(self.provider.make_booking(offer['id'], {}, 'missing-geometry')['status'], 'needs_information')
 
+    def test_missing_vehicle_is_information_not_incompatibility(self):
+        for vehicle in ['rv', 'tent']:
+            with self.subTest(vehicle=vehicle):
+                offer = self.provider.expose(dict(self.offer_data, vehicle_types=[vehicle]))
+                partial = {key:value for key,value in self.client.items() if key != 'vehicle_type'}
+                lookup = self.provider.lookup_availability(offer['id'], partial)
+                self.assertTrue(lookup['compatible'])
+                self.assertIn('vehicle_type', lookup['missing_fields'])
+                self.assertEqual(self.provider.make_booking(offer['id'], partial, 'partial-' + vehicle)['status'], 'needs_information')
+                supplied = dict(partial, vehicle_type=vehicle)
+                self.assertEqual(self.provider.make_booking(offer['id'], supplied, 'complete-' + vehicle)['status'], 'confirmed')
+
+    def test_expiry_overflow_is_validation_error(self):
+        with self.assertRaises(ValueError):
+            validate_offer(dict(self.offer_data, expires_at=10**400))
+
+    def test_event_job_key_collision_is_rejected_atomically(self):
+        self.store.enqueue('unrelated', {'old':True}, 'event:r1')
+        with self.assertRaises(ValueError):
+            self.store.event('agent_episode', {'conversation_id':'one'}, 'r1')
+        self.assertEqual(self.store.events(), [])
+        self.assertEqual(len(self.store.jobs()), 1)
+        self.assertEqual(self.store.jobs()[0]['kind'], 'unrelated')
+
     def test_removed_and_expired_offers(self):
         offer = self.provider.expose(dict(self.offer_data, expires_at=self.now + 5))
         self.now += 6
