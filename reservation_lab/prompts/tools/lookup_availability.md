@@ -2,6 +2,8 @@
 
 Revalidate the selected reservation with all currently known client information. This reads provider inventory, persists supplied client changes and returns vendor requirements. A lookup neither books nor guarantees inventory will remain available.
 
+For registered users first obtain `valid: true` from `validate_user_details` using runtime `user_id`. This provider lookup does not establish registered name/email or a saved payment method. Missing registration must be completed in `/profile`, not supplied as payment data in an email.
+
 ## Inputs
 
 An object containing exactly:
@@ -52,7 +54,7 @@ Next: booking may proceed only with clear latest-email permission and current ev
 
 ### Example 2: Persist a partial reply and ask only for what remains
 
-Context: known name/email/group/vehicle, no payment reference or arrival time. Customer supplies only "We expect to arrive at 18:30."
+Context: legacy unowned local fixture (`user_id: null`), known name/email/group/vehicle, no synthetic payment reference or arrival time. Customer supplies only "We expect to arrive at 18:30." Registered users instead complete missing payment registration in `/profile`.
 
 ```json
 {"tool":"lookup_availability","arguments":{"offer_id":"ridge-september","client":{"name":"Morgan","email":"morgan@example.test","phone":null,"group_size":2,"vehicle_type":"car","vehicle_length":0,"payment_reference":null,"arrival_time":"18:30"}}}

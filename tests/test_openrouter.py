@@ -34,7 +34,7 @@ class OpenRouterTests(unittest.TestCase):
                 module.OpenRouterModel()
             self.assertEqual(module.configured_model(scripted=True).configuration['kind'],'scripted_offline')
 
-    def test_request_uses_router_model_config_and_exactly_three_local_tools(self):
+    def test_request_uses_router_model_config_and_four_local_tools(self):
         module=self.adapter()
         with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test-router-key','OPENROUTER_MODEL':'anthropic/claude-sonnet-4'},clear=True), patch.object(module,'build_opener') as factory:
             opener=factory.return_value
@@ -46,8 +46,8 @@ class OpenRouterTests(unittest.TestCase):
             self.assertEqual(request.full_url,'https://openrouter.ai/api/v1/chat/completions')
             self.assertEqual(request.get_header('Authorization'),'Bearer test-router-key')
             self.assertEqual(payload['model'],'anthropic/claude-sonnet-4')
-            self.assertEqual({t['function']['name'] for t in payload['tools']},{'lookup_availability','contact_user','make_booking'})
-            self.assertEqual(len(payload['tools']),3)
+            self.assertEqual({t['function']['name'] for t in payload['tools']},{'validate_user_details','lookup_availability','contact_user','make_booking'})
+            self.assertEqual(len(payload['tools']),4)
             self.assertEqual(payload.get('tool_choice'),'required')
             self.assertNotIn('parallel_tool_calls',payload)
             self.assertEqual(opener.open.call_args.kwargs['timeout'],45)
@@ -68,7 +68,7 @@ class OpenRouterTests(unittest.TestCase):
             # parameter; requiring support would filter out every provider.
             self.assertNotIn('parallel_tool_calls',payload)
             self.assertEqual(payload['provider'],{'require_parameters':True})
-            self.assertEqual(len(payload['tools']),3)
+            self.assertEqual(len(payload['tools']),4)
             self.assertEqual(payload.get('tool_choice'),'required')
             self.assertEqual(model.configuration['application_tool_execution'],'serial')
             self.assertNotIn('parallel_tool_calls',model.configuration)
@@ -89,7 +89,7 @@ class OpenRouterTests(unittest.TestCase):
             model.respond({'authorized':True},history,TOOL_SCHEMAS)
             requests=[json.loads(call.args[0].data) for call in opener.open.call_args_list]
             self.assertTrue(all(request.get('tool_choice')=='required' for request in requests))
-            self.assertTrue(all(len(request['tools'])==3 for request in requests))
+            self.assertTrue(all(len(request['tools'])==4 for request in requests))
             messages=requests[-1]['messages']
             self.assertEqual(messages[2]['reasoning_details'],reasoning)
             self.assertEqual(messages[2]['tool_calls'],assistant['tool_calls'])

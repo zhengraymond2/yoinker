@@ -48,7 +48,7 @@ class EngineTests(unittest.TestCase):
         event = self.reply()
         self.assertEqual(self.run_event(event)['state'], 'confirmed')
         self.assertEqual(len(self.provider.bookings()), 1)
-        self.assertEqual({x['name'] for x in TOOL_SCHEMAS}, {'lookup_availability','contact_user','make_booking'})
+        self.assertEqual({x['name'] for x in TOOL_SCHEMAS}, {'validate_user_details','lookup_availability','contact_user','make_booking'})
         self.assertNotIn('authorization',self.store.get('conversations',self.conversation['id']))
         evidence=self.store.list('attempts')[0]['authorization']
         self.assertEqual(evidence['message_id'],event['payload']['message_id'])

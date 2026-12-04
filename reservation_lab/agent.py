@@ -1,4 +1,4 @@
-"""Bounded three-tool agent and an explicit offline software-test driver.
+"""Bounded reservation agent and an explicit offline software-test driver.
 
 The model proposes actions. This module, not the model, enforces ownership,
 current-client validation, explicit authorization, budgets and durable submissions.
@@ -10,6 +10,7 @@ import time
 from .domain import clean_text, validate_client
 from .service import Service, new_id, PROCESSING_OUTCOMES
 from .prompting import DIRECTIVE, PROMPT_VERSION
+from .validators import user_details_message
 
 
 CLIENT_PROPERTIES = {
@@ -21,6 +22,8 @@ CLIENT_PROPERTIES = {
 }
 CLIENT_SCHEMA = {'type':'object','properties':CLIENT_PROPERTIES,'required':list(CLIENT_PROPERTIES),'additionalProperties':False}
 TOOL_SCHEMAS = [
+    {'type':'function', 'name':'validate_user_details', 'description':'Check this watch owner\'s registered name, email and saved payment method. Pass the user_id from runtime context. Missing fields require a profile-completion email through contact_user before booking.', 'strict':True,
+     'parameters':{'type':'object','properties':{'user_id':{'type':'string'}},'required':['user_id'],'additionalProperties':False}},
     {'type':'function', 'name':'lookup_availability', 'description':'Revalidate the selected reservation with all currently known client details. Returns vendor-supplied requirements and compatibility. Unknown values should be null.', 'strict':True,
      'parameters':{'type':'object','properties':{'offer_id':{'type':'string'},'client':CLIENT_SCHEMA},'required':['offer_id','client'],'additionalProperties':False}},
     {'type':'function', 'name':'contact_user', 'description':'Queue a customer email in this conversation and end this episode. Ask for vendor-returned missing fields or explain a stopping outcome.', 'strict':True,
@@ -49,7 +52,20 @@ class ScriptedModel:
         results = [entry for entry in history if entry.get('type') == 'tool']
         last = results[-1] if results else None
         if last is None:
-            call = ('lookup_availability', {'offer_id':context['offer']['id'],'client':dict(context['client'],**self.client_updates)})
+            call = (('validate_user_details', {'user_id':context['user_id']}) if context.get('user_id') else
+                    ('lookup_availability', {'offer_id':context['offer']['id'],'client':dict(context['client'],**self.client_updates)}))
+        elif last['name'] == 'validate_user_details' or last['result'].get('profile_path'):
+            known = ('Your reservation is already confirmed.' if context['watch_state']=='confirmed' else
+                     'The reservation outcome is uncertain. A reservation may exist; I will not submit again.')
+            if context['read_only']:
+                message = known
+                if not last['result'].get('valid'):
+                    message += ' For future reservations: '+user_details_message(last['result'])
+                call = ('contact_user', {'message':message})
+            elif not last['result'].get('valid'):
+                call = ('contact_user', {'message':user_details_message(last['result'])})
+            else:
+                call = ('lookup_availability', {'offer_id':context['offer']['id'],'client':dict(context['client'],**self.client_updates)})
         elif last['name'] == 'lookup_availability':
             result = last['result']
             if not result.get('available'):
@@ -68,7 +84,7 @@ class ScriptedModel:
 
 
 class Agent:
-    """Run durable, bounded episodes with exactly three application tools.
+    """Run durable, bounded episodes with four application tools.
 
     ``tool_budget`` is an integer 1..100 counting every proposed call, including
     invalid calls. A duplicate ``event_id`` reuses its persisted episode/budget.
@@ -91,7 +107,7 @@ class Agent:
                     'email_message_id','in_reply_to','references','booking_eligible','read_only','subject','to') if key in m}
                   for m in self.store.list('messages') if m['conversation_id']==conversation['id']]
         latest=next((m for m in messages if m['id']==conversation.get('latest_inbound_id')),None)
-        return {'episode_id':episode['id'],'offer':offer,'watch':public_watch,'client':client['details'],
+        return {'episode_id':episode['id'],'user_id':watch.get('user_id'),'offer':offer,'watch':public_watch,'client':client['details'],
                 'client_version':client['version'],'conversation_state':conversation['state'],
                 'inbound_revision':conversation.get('inbound_revision',0),
                 'latest_email':latest,'messages':messages,
@@ -318,6 +334,14 @@ class Agent:
             return {'status':'failed','reason_code':'watch_deleted'}, 'watch_deleted'
         if conversation.get('inbound_revision',0) != context['inbound_revision']:
             return {'status':'needs_information','reason_code':'newer_reply'}, 'superseded'
+        if name == 'validate_user_details':
+            if set(arguments) != {'user_id'}:
+                raise ValueError('validate_user_details requires only user_id')
+            watch = self.store.get('watches',conversation['watch_id'])
+            if not watch.get('user_id') or arguments['user_id'] != watch['user_id']:
+                raise ValueError('Tool may only validate the selected watch owner')
+            result = self.service.validate_user_details(arguments['user_id'])
+            return result, None
         if name == 'contact_user':
             if set(arguments) != {'message'}:
                 raise ValueError('contact_user requires only message')
@@ -325,9 +349,10 @@ class Agent:
             if not message:
                 raise ValueError('message must not be empty')
             previous = next((e['result'] for e in reversed(episode['history']) if e.get('type')=='tool' and e.get('name')=='lookup_availability'), {})
+            readiness = next((e['result'] for e in reversed(episode['history']) if e.get('type')=='tool' and e.get('result',{}).get('profile_path')), {})
             if not previous.get('available',True): state = 'unavailable'
             elif not previous.get('compatible',True): state = 'incompatible'
-            elif previous.get('missing_fields'): state = 'waiting_information'
+            elif previous.get('missing_fields') or readiness.get('missing_fields'): state = 'waiting_information'
             else: state = 'waiting_for_user'
             if context['watch_state'] in {'confirmed','outcome_unknown','booking'}:
                 prior=next((a for a in context['booking_attempts'] if a['status'] in {'confirmed','submitted','outcome_unknown'}),None)
@@ -410,6 +435,10 @@ class Agent:
                 episode['related_booking']=self._attempt_reference(terminal)
                 state='closed_other_offer' if terminal['offer_id']!=conversation['offer_id'] else status
                 return dict(terminal.get('result',{}),offer_id=terminal['offer_id'],status=status,reason_code='existing_attempt'),state
+            if watch.get('user_id'):
+                readiness = self.service.validate_user_details(watch['user_id'], conn)
+                if not readiness['valid']:
+                    return readiness, None
             if not isinstance(authorization,dict) or set(authorization)!={'message_id','client_version','quote'}:
                 raise ValueError('authorization requires message_id, client_version and quote')
             if type(authorization['client_version']) is not int or authorization['client_version']<1:

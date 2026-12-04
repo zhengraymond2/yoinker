@@ -1,6 +1,6 @@
 # Reservation Lab
 
-A small Python learning project with three routes: `/home` registers reservation watches, `/log` shows daemon activity, and `/admin/watches` manages watches and fake openings. One worker polls simulated reservation inventory, sends real email through SMTP, and reads threaded replies through IMAP. Replies start bounded agent episodes with exactly three tools. SQLite stores state and durable work; booking constraints and duplicate-submission protection remain ordinary Python code.
+A small Python learning project with three routes: `/home` registers reservation watches, `/log` shows daemon activity, and `/admin/watches` manages watches and fake openings. One worker polls simulated reservation inventory, sends real email through SMTP, and reads threaded replies through IMAP. Replies start bounded agent episodes with four tools. SQLite stores state and durable work; booking constraints and duplicate-submission protection remain ordinary Python code.
 
 **Reservation providers, inventory, bookings and payments are simulated. Email is real when configured. No purchases occur.** Only synthetic `test_` payment references are accepted. The scripted model and simulated email transport are explicit offline modes, not evidence of LLM quality. `rwen6228@gmail.com` is the prefilled watch recipient; each watch can use a different user email. The application sends and receives through its separate mailbox, `yoinker.reservations@gmail.com`.
 
@@ -174,7 +174,7 @@ Watch form → application transaction → ordinary worker polling
                                     ↓
 Selected offer/thread → queued email → SMTP → user mailbox
                                     ↓ IMAP reply/event
-Bounded agent episode → lookup_availability / contact_user / make_booking
+Bounded agent episode → validate_user_details → lookup_availability / contact_user / make_booking
                                     ↓
                     durable traces + protected booking attempt
                                     ↓
@@ -189,7 +189,8 @@ Public operations (Python dictionaries are JSON-compatible):
 |---|---|
 | `Store(path, clock=time.time)` | SQLite filename and injectable UTC-seconds callable. Initializes tables. Application record operations are `get`, `list`, `put`; `transaction()` supplies atomic grouping. `enqueue`, `event`, `claim`, `finish`, `retry` manage durable work; `events`/`jobs` inspect it. |
 | `Service(store, provider=None, mail_transport=None)` | Uses a supplied `ReservationClient`, or a fake by default. A real configured SMTP/IMAP transport sends and receives mail; absent transport keeps delivery queued. |
-| `create_watch(data)` | Validated watch object from the input tables → persisted watch record. |
+| `create_watch(data, *, user_id=None)` | Validated watch object → persisted watch. Registered owners are checked automatically; the result is returned as `user_validation` and missing details queue a profile reminder when a saved email exists. The watch stays active. |
+| `validate_user_details(user_id)` | Saved account ID (nonempty single-line string, ≤512 characters) → `valid`, `status`, `reason_code`, `required_fields`, `missing_fields`, `profile_path` and the same `user_id`. Checks name, email and an owned saved payment method without returning payment credentials. |
 | `poll()` | No arguments; ordinary-code inventory polling → count of newly detected offers. |
 | `deliver(message_id)` | Existing queued message ID string → SMTP submission (or explicitly simulated transport in software tests). State changes only after transport outcome; uncertain submission is not blindly retried. |
 | `reply(conversation_id, text, *, sender=None, email_message_id=None, source_id=None, transport="simulated", in_reply_to=None, references=None, subject="", booking_eligible=True, conn=None)` | Existing thread ID (1–128 characters), nonempty decoded email body (≤100000 characters), and optional transport provenance → persisted uninterpreted message and durable event. Quoted history/signatures stay in the body. No caller-supplied consent or client edits. Metadata constraints are below. |
@@ -202,10 +203,11 @@ Public operations (Python dictionaries are JSON-compatible):
 
 `reply` is the ingestion operation used by `receive_emails`; real mailbox ingestion verifies routing before calling it. `sender` is an email string matching the conversation recipient (defaults to that recipient for internal fixtures). `email_message_id` and `source_id` are optional nonempty single-line strings limited to 512 and 200 characters. `in_reply_to` and `references` are optional lists of at most 200 header Message-ID strings, each nonempty, single-line and ≤512 characters. `subject` is decoded subject text, 0–512 characters on one line; invalid types, controls and oversized values are rejected. `transport` is `real` or `simulated` (the latter is the internal software-test default). `booking_eligible` is a Boolean recording trusted thread correlation, not semantic consent. `conn` is an optional existing Store transaction connection for atomic ingestion. Text validation rejects invalid Unicode/control characters; surrounding whitespace is trimmed, while quoted content is retained. Unknown/deleted conversations, mismatched senders and replies before any notification is sent/delivered are rejected.
 
-Exactly three tools are exposed to the model:
+Four tools are exposed to the model:
 
 | Tool | Inputs / behavior |
 |---|---|
+| `validate_user_details` | Exactly `user_id`, copied from runtime context. Checks the persisted watch owner's registered name, email and saved payment method. Returns readiness and missing fields. Other account IDs are rejected. Missing details require `contact_user` to email a profile-completion request, then stop. |
 | `lookup_availability` | `offer_id` string and `client` object containing the fields above (nullable unknown fields in strict model schema). Validates edits, fetches provider availability, compatibility, constraints and required/missing fields. Changed client data invalidates prior validation. A newer reply supersedes stale in-flight decisions before submission. |
 | `contact_user` | `message` nonempty string, at most 5000 characters, attached by application code to the active conversation. Queues outgoing email, persists waiting/stopping state and ends the episode. |
 | `make_booking` | `offer_id` string and `authorization` object: latest inbound local `message_id` string, validated `client_version` integer ≥1, and exact permission `quote` string from that email. Current client information comes from persisted application state. The agent interprets consent; ordinary code checks evidence provenance, ownership, current validation and prior attempts, then revalidates at the provider. Structured result: `confirmed`, `needs_information`, `unavailable`, `payment_failed`, `failed` or `outcome_unknown`, with reason code/details. |
@@ -216,11 +218,16 @@ The checked-in system prompt is assembled from focused Markdown components by [p
 | --- | --- |
 | [primary.md](reservation_lab/prompts/primary.md) | Shared purpose, application boundaries, customer writing and recovery rules. |
 | [email.md](reservation_lab/prompts/email.md) | Email context, natural-language interpretation, consent, quoted history and partial/changed replies, with five few-shot examples. |
+| [tools/validate_user_details.md](reservation_lab/prompts/tools/validate_user_details.md) | When to validate, runtime owner ID input, readiness results and missing-payment email handling, with three examples. |
 | [tools/lookup_availability.md](reservation_lab/prompts/tools/lookup_availability.md) | Input types/constraints, provider requirements and lookup results, with three examples. |
 | [tools/contact_user.md](reservation_lab/prompts/tools/contact_user.md) | Queued email semantics and episode stopping, with three examples. |
 | [tools/make_booking.md](reservation_lab/prompts/tools/make_booking.md) | Current-message evidence, validation and all six structured booking outcomes, with three examples. |
 
-`compose_prompt(task='email', tools=('lookup_availability', 'contact_user', 'make_booking'))` loads the default email agent instructions. Other callers can choose `task=None` or a subset of documented tools; only allowlisted names are accepted and shared instructions appear once. Selecting documentation does not change tool permissions. The email agent needs all three guides, so this split improves maintainability rather than promising a smaller default request. Examples are invented teaching examples, separate from evaluation scenarios and hidden grader expectations.
+`compose_prompt(task='email', tools=('validate_user_details', 'lookup_availability', 'contact_user', 'make_booking'))` loads the default email agent instructions. Other callers can choose `task=None` or a subset of documented tools; only allowlisted names are accepted and shared instructions appear once. Selecting documentation does not change tool permissions. The email agent needs all four guides. Examples are invented teaching examples, separate from evaluation scenarios and hidden grader expectations.
+
+Account validation is automatic during signed-in watch creation. Each registered-user reply/resume also instructs the model to call `validate_user_details` first with the persisted `user_id`. A missing `payment_method` means ask the customer to save a method securely in `/profile`, never email card data or substitute the fake provider's `test_` reference. Phone/address remain provider-specific requirements. Before any new booking, application code independently rechecks current saved details, including payment methods removed since an earlier check. Confirmed/uncertain reservations retain their known outcomes. Legacy unowned local fixtures expose `user_id: null` and continue their existing provider/client validation flow.
+
+Watch-creation reminders use the durable outbox without inventing an opening or reservation conversation. They are canceled if the profile becomes complete or the watch is deleted before delivery. Missing email never invents a recipient; inspect the returned `user_validation` and complete the profile. Reminders direct customers to the profile; replies to these setup notices are not reservation replies and do not authorize bookings.
 
 The assembled text is sent as the real model's system message. Its version and SHA-256 hash are recorded with model configuration. Machine-readable tool schemas remain in [agent.py](reservation_lab/agent.py); model context is serialized separately as conversation data, not trusted instructions. Software tests check component selection, packaged resources, documented arguments/examples and the actual OpenRouter request. Tool budgets bound episodes; exhaustion persists recoverable state and traces. Asking for information ends an episode. A later reply starts another episode without erasing earlier attempts.
 

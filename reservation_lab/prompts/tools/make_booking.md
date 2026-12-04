@@ -14,7 +14,7 @@ An object containing exactly:
 
 You decide semantic intent from the whole email/thread, not an exact phrase. Application checks ensure the quote occurs in the latest body, correct sender/thread eligibility, matching versions, freshness, watch state and safe submission history. Passing provenance checks does not make a misleading/quoted/conditional snippet valid permission. No client override, recipient override or submission/idempotency key is accepted. Client facts and the submission key come from application state.
 
-Call only after lookup returns available, compatible and no missing fields. Changed facts require a lookup of those facts. A latest email that explicitly authorizes those changed details can provide evidence using the newly returned client version. If permission is unclear, use `contact_user` instead.
+For registered users, first call `validate_user_details` with runtime `user_id` and obtain `valid: true`. Call only after lookup also returns available, compatible and no missing fields. Changed facts require a lookup of those facts. A latest email that explicitly authorizes those changed details can provide evidence using the newly returned client version. If permission is unclear, use `contact_user` instead.
 
 ## Outputs
 
@@ -32,6 +32,8 @@ An object with `status`, `reason_code` and relevant structured details. Details 
 Before submission, `authorization_evidence_invalid` means the evidence does not match the latest eligible inbound message, its actual body quote or the current client version. Use the whole current email context; ask for clarification rather than manufacture evidence. Separately, `fresh_lookup_required` means the current persisted client version has not been freshly validated in this episode; perform the appropriate lookup before considering submission. Neither guard result confirms a provider attempt.
 
 Reason codes include `booking_confirmed`, `required_information_missing`, `synthetic_payment_declined`, `technical_error_known_unsuccessful`, `booking_response_lost`, `submission_response_unavailable`, `invalid_provider_response`, `existing_attempt`, `authorization_evidence_invalid` and `fresh_lookup_required`. Respect the actual returned code/details. An existing confirmed, submitted or uncertain attempt blocks a new local submission, including another offer for the same watch.
+
+Application code rechecks the registered profile before submission. `user_details_missing` or `user_not_found` returns `valid: false`, `missing_fields` and `profile_path`; no submission occurred. Email through `contact_user` about the returned missing details and direct the customer to their profile, then stop. Do not send synthetic payment-reference requests to registered users.
 
 ## Few-shot examples
 

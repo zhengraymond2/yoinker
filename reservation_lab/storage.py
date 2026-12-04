@@ -17,6 +17,7 @@ from .domain import clean_text
 RECORD_TABLES = ('watches', 'offers', 'clients', 'conversations', 'messages', 'attempts', 'traces', 'episodes',
                  'daemon_logs', 'mail_receipts', 'mail_cursors', 'app_meta')
 PROVIDER_TABLES = ('provider_offers', 'provider_bookings', 'provider_submissions')
+ACCOUNT_TABLES = ('accounts', 'payment_methods')
 
 
 def _safe_log_details(value, depth=0):
@@ -55,7 +56,7 @@ class Store:
             self.path = f'file:reservation-{uuid.uuid4().hex}?mode=memory&cache=shared'
             self._memory = self._connect()
         with self.transaction() as conn:
-            for table in RECORD_TABLES + PROVIDER_TABLES:
+            for table in RECORD_TABLES + PROVIDER_TABLES + ACCOUNT_TABLES:
                 conn.execute(f'CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
             conn.execute('''CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
@@ -100,7 +101,7 @@ class Store:
 
     @staticmethod
     def _table(table):
-        if table not in RECORD_TABLES + PROVIDER_TABLES:
+        if table not in RECORD_TABLES + PROVIDER_TABLES + ACCOUNT_TABLES:
             raise ValueError('unknown record table')
         return table
 

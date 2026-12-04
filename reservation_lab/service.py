@@ -11,6 +11,7 @@ import uuid
 from .domain import clean_text, validate_client, validate_watch
 from .provider import FakeReservationClient
 from .mail import DeliveryFailed, DeliveryUnknown, MailUnavailable
+from .validators import validate_user_details, user_details_message
 
 
 TABLES = ('watches', 'offers', 'clients', 'conversations', 'messages', 'attempts', 'traces', 'episodes')
@@ -49,23 +50,60 @@ class Service:
         self.provider = provider if provider is not None else FakeReservationClient(store)
         self.mail_transport = mail_transport
 
-    def create_watch(self, data: dict) -> dict:
+    def create_watch(self, data: dict, *, user_id=None) -> dict:
         """Create a validated watch and independent client record atomically.
 
         ``data`` follows domain.validate_watch: location, ISO start/end dates,
         group_size (1..20), vehicle_type, vehicle_length (0..60), optional
         preferences and client details. Unknown and malformed values are rejected.
+        ``user_id`` optionally identifies a saved account. Account-owned watches
+        also check registered name/email/payment and queue a profile reminder
+        when incomplete; the watch remains active. Unowned local fixtures skip
+        registration checks. The returned ``user_validation`` is a creation-time
+        result, not permission to skip validation on later replies or bookings.
         """
         validated = validate_watch(data)
         client = {'id': new_id(), 'version': 1, 'details': validated.pop('client', {})}
         for field in ('group_size', 'vehicle_type', 'vehicle_length'):
             client['details'][field] = validated[field]
         watch = dict(validated, id=new_id(), client_id=client['id'], state='active', created_at=self.store.clock())
+        if user_id is not None:
+            watch['user_id'] = user_id
         with self.store.transaction() as conn:
+            if user_id is not None:
+                watch['user_validation'] = self.validate_user_details(user_id, conn)
+                if watch['user_validation']['reason_code'] == 'user_not_found':
+                    raise ValueError('Unknown registered user')
+                watch['user_id'] = watch['user_validation']['user_id']
             self.store.put('clients', client, conn)
             self.store.put('watches', watch, conn)
+            if user_id is not None and not watch['user_validation']['valid']:
+                self._queue_user_details_reminder(conn, watch, watch['user_validation'])
             self.store.log('watch_created', 'Reservation watch created', {'watch_id':watch['id'],'location':watch['location']}, conn, key='watch:'+watch['id'])
         return watch
+
+    def validate_user_details(self, user_id, conn=None):
+        """Check registered name, email and saved payment method by account ID."""
+        return validate_user_details(self.store, user_id, conn)
+
+    def _queue_user_details_reminder(self, conn, watch, validation):
+        # This notice precedes any opening, so it has no reservation conversation.
+        # Only an actual saved account email may be the recipient.
+        if 'email' in validation['missing_fields']:
+            return
+        user = self.store.get('accounts', watch['user_id'], conn)
+        message = {'id':new_id(), 'conversation_id':None, 'watch_id':watch['id'],
+                   'kind':'user_details_reminder', 'direction':'outbound',
+                   'to':user['email'], 'sender':self._mailbox(conn),
+                   'subject':'Complete your reservation profile',
+                   'body':'Your watch is saved. '+user_details_message(validation),
+                   'status':'queued', 'created_at':self.store.clock(),
+                   'dedupe_key':'user-details:'+watch['id'],
+                   'email_message_id':'<'+new_id()+'@reservation-lab.local>'}
+        self.store.put('messages', message, conn)
+        self.store.enqueue('deliver_message', {'message_id':message['id']}, message['dedupe_key'], conn)
+        self.store.log('email_queued','Profile details reminder queued',
+                       {'message_id':message['id'],'watch_id':watch['id']},conn,key='email-queued:'+message['id'])
 
     def delete_watch(self, watch_id: str) -> dict:
         """Stop a watch and cancel unsent email, preserving booking/history records.
@@ -84,7 +122,7 @@ class Service:
             self.store.put('watches',watch,conn)
             conversations={c['id'] for c in self.store.list('conversations',conn) if c['watch_id']==watch_id}
             for message in self.store.list('messages',conn):
-                if message.get('conversation_id') in conversations and message.get('direction')=='outbound' and message.get('status')=='queued':
+                if (message.get('conversation_id') in conversations or message.get('watch_id')==watch_id) and message.get('direction')=='outbound' and message.get('status')=='queued':
                     message.update(status='cancelled',cancelled_at=self.store.clock())
                     self.store.put('messages',message,conn)
             self.store.log('watch_deleted','Reservation watch deleted; pending email cancelled',{'watch_id':watch_id},conn,key='watch-deleted:'+watch_id)
@@ -175,22 +213,31 @@ class Service:
                 self.store.log('email_delivery_unknown','Interrupted email send; review before retrying',{'message_id':message_id},conn,key='email-unknown:'+message_id)
                 return
             if message['status'] != 'queued': return
-            conversation=self.store.get('conversations',message['conversation_id'],conn)
-            watch=self.store.get('watches',conversation['watch_id'],conn)
+            if message.get('kind') == 'user_details_reminder':
+                reminder_watch = self.store.get('watches',message['watch_id'],conn)
+                readiness = self.validate_user_details(reminder_watch['user_id'],conn)
+                if readiness['valid'] or readiness['reason_code']=='user_not_found' or 'email' in readiness['missing_fields']:
+                    message.update(status='cancelled',cancelled_at=self.store.clock())
+                    self.store.put('messages',message,conn)
+                    return
+                message['body'] = 'Your watch is saved. '+user_details_message(readiness)
+            conversation=self.store.get('conversations',message['conversation_id'],conn) if message.get('conversation_id') else None
+            watch=self.store.get('watches',conversation['watch_id'] if conversation else message['watch_id'],conn)
             if watch['state']=='deleted':
                 message.update(status='cancelled',cancelled_at=self.store.clock())
                 self.store.put('messages',message,conn)
                 return
-            client=self.store.get('clients',conversation['client_id'],conn)
-            recipient=client['details'].get('email','')
+            client=self.store.get('clients',watch['client_id'],conn)
+            user=self.store.get('accounts',watch['user_id'],conn) if not conversation and watch.get('user_id') else None
+            recipient=user.get('email','') if user else client['details'].get('email','')
             if not recipient: raise ValueError('Watch email is required for delivery')
-            prior=[m for m in self.store.list('messages',conn) if m['conversation_id']==conversation['id']
+            prior=[m for m in self.store.list('messages',conn) if conversation and m['conversation_id']==conversation['id']
                    and m['id']!=message_id and m.get('email_message_id') and m['status'] in {'sent','delivered'}]
             message.update(status='sending',to=recipient,sender=self._mailbox(conn),transport=self.mail_status['mode'],send_started_at=self.store.clock())
             if prior:
                 message['in_reply_to']=prior[-1]['email_message_id']
                 message['references']=[m['email_message_id'] for m in prior][-20:]
-            subject='Reservation at '+' '.join(watch['location'].split())
+            subject='Reservation at '+' '.join(watch['location'].split()) if conversation else message['subject']
             body=message['body']
             body=body.replace('\r\n','\n').replace('\r','\n')
             if not body.endswith('\n'): body+='\n'
@@ -333,7 +380,7 @@ class Service:
                 if not isinstance(references,list) or not isinstance(parents,list):
                     self.store.put('mail_receipts',receipt,conn); continue
                 parents=list(dict.fromkeys(parent for parent in parents if isinstance(parent,str)))
-                eligible=[m for m in self.store.list('messages',conn) if m.get('direction')=='outbound'
+                eligible=[m for m in self.store.list('messages',conn) if m.get('direction')=='outbound' and m.get('conversation_id')
                           and m.get('transport')=='real' and m.get('status') in {'sent','sending','delivery_unknown'}]
                 candidates=[m for m in eligible if m.get('email_message_id') in references+parents]
                 conflicting_references=len({m['conversation_id'] for m in candidates})>1

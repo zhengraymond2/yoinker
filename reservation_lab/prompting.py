@@ -1,14 +1,14 @@
 """Compose checked-in prompt components without loading arbitrary file paths.
 
-The default email episode needs the shared purpose, email workflow and all three
+The default email episode needs the shared purpose, email workflow and all four
 available tool contracts. Other application callers may explicitly choose only
 the task/tool guides they expose. Composition is deterministic, making the
 assembled system prompt hash meaningful in episode and evaluation records.
 """
 from importlib.resources import files
 
-PROMPT_VERSION = 'reservation-agent-v4-email-context'
-TOOL_GUIDES = ('lookup_availability', 'contact_user', 'make_booking')
+PROMPT_VERSION = 'reservation-agent-v5-user-validation'
+TOOL_GUIDES = ('validate_user_details', 'lookup_availability', 'contact_user', 'make_booking')
 TASK_GUIDES = {'email': 'email.md'}
 
 

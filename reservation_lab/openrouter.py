@@ -2,7 +2,7 @@
 
 Set OPENROUTER_API_KEY locally and select a tool-capable model with the single
 OPENROUTER_MODEL line. Requests use Chat Completions, while application code
-continues to execute exactly three local tools and enforce booking constraints.
+continues to execute local tools and enforce booking constraints.
 No credentials means an explicit unconfigured agent, never a scripted fallback.
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ from .agent import DIRECTIVE, PROMPT_VERSION, ScriptedModel
 ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions'
 DEFAULT_MODEL = 'openai/gpt-4.1-mini'
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-TOOL_NAMES = {'lookup_availability', 'contact_user', 'make_booking'}
+TOOL_NAMES = {'validate_user_details', 'lookup_availability', 'contact_user', 'make_booking'}
 
 
 def _reject_nonfinite(value):
@@ -80,8 +80,8 @@ class OpenRouterModel:
         validator and consume the usual durable budget. Transport/provider error
         bodies are intentionally excluded from exceptions and persistent traces.
         """
-        if len(tools) != 3 or {tool.get('name') for tool in tools} != TOOL_NAMES:
-            raise ValueError('OpenRouter agent requires exactly the three reservation tools')
+        if len(tools) != len(TOOL_NAMES) or {tool.get('name') for tool in tools} != TOOL_NAMES:
+            raise ValueError('OpenRouter agent requires the four reservation tools')
         messages = [{'role': 'system', 'content': DIRECTIVE},
                     {'role': 'user', 'content': json.dumps(context, sort_keys=True)}]
         for entry in history:

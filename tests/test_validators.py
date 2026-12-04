@@ -1,0 +1,242 @@
+"""Saved-profile validation and agent integration; no external services are used."""
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from reservation_lab.agent import Agent, ScriptedModel, TOOL_SCHEMAS
+from reservation_lab.mail import SimulatedMailTransport
+from reservation_lab.prompting import compose_prompt, prompt_paths
+from reservation_lab.provider import FakeReservationClient
+from reservation_lab.service import Service
+from reservation_lab.storage import Store
+
+
+WATCH = dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03', group_size=2)
+
+
+class ValidatorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Store(Path(self.tmp.name) / 'lab.sqlite')
+        self.provider = FakeReservationClient(self.store)
+        self.service = Service(self.store, self.provider, SimulatedMailTransport())
+        self.user = {'id':'google_ada', 'name':'Ada', 'email':'ada@example.test', 'phone':'',
+                     'address':'', 'preferences':'', 'arrival_time':''}
+        self.store.put('accounts', self.user)
+
+    def payment(self, user_id=None):
+        return self.store.put('payment_methods', {'id':'pm_saved_private',
+            'user_id':user_id or self.user['id'], 'provider':'stripe', 'wallet':'apple_pay',
+            'last4':'4242', 'brand':'visa', 'exp_month':12, 'exp_year':2099})
+
+    def watch(self):
+        # Match profile-sourced booking data without depending on the sign-in UI.
+        client = {key:self.user.get(key,'') for key in ('name','email','phone','arrival_time')}
+        return self.service.create_watch(dict(WATCH,client=dict(client,payment_reference='test_ok')),
+                                         user_id=self.user['id'])
+
+    def test_watch_uses_the_normalized_persisted_account_id(self):
+        watch = self.service.create_watch(dict(WATCH,client={'email':self.user['email']}),
+                                          user_id=' '+self.user['id']+' ')
+        self.assertEqual(watch['user_id'],self.user['id'])
+
+    def test_unknown_user_cannot_leave_orphaned_watch_or_client_records(self):
+        with self.assertRaisesRegex(ValueError,'Unknown registered user'):
+            self.service.create_watch(WATCH,user_id='unknown')
+        self.assertEqual(self.store.list('watches'),[])
+        self.assertEqual(self.store.list('clients'),[])
+
+    def episode(self, watch=None):
+        watch = watch or self.watch()
+        self.provider.expose(dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03',
+            required_fields=['name','email','payment_reference']))
+        self.service.poll()
+        conversation = next(c for c in self.store.list('conversations') if c['watch_id']==watch['id'])
+        for message in self.store.list('messages'):
+            if message['status']=='queued':
+                self.service.deliver(message['id'])
+        event = self.service.reply(conversation['id'], 'Please reserve this opening.')
+        return conversation, event
+
+    def test_saved_account_is_checked_instead_of_synthetic_booking_reference(self):
+        result = self.service.validate_user_details(self.user['id'])
+        self.assertFalse(result['valid'])
+        self.assertEqual(result['status'], 'needs_information')
+        self.assertEqual(result['missing_fields'], ['payment_method'])
+        self.assertEqual(result['profile_path'], '/profile')
+        self.assertEqual(result['required_fields'], ['name','email','payment_method'])
+        self.payment()
+        self.assertTrue(self.service.validate_user_details(self.user['id'])['valid'])
+
+    def test_empty_or_invalid_registered_name_and_email_are_missing(self):
+        self.payment()
+        for values in ({'name':'  ', 'email':''}, {'name':None, 'email':'invalid'}):
+            with self.subTest(values=values):
+                self.store.put('accounts', dict(self.user, **values))
+                self.assertEqual(self.service.validate_user_details(self.user['id'])['missing_fields'], ['name','email'])
+
+    def test_payment_must_belong_to_this_user_and_results_exclude_private_data(self):
+        self.payment('google_other')
+        self.assertFalse(self.service.validate_user_details(self.user['id'])['valid'])
+        self.payment()
+        result = self.service.validate_user_details(self.user['id'])
+        for private in ('pm_saved_private','4242',self.user['email']):
+            self.assertNotIn(private, json.dumps(result))
+
+    def test_unknown_or_malformed_user_ids_do_not_validate(self):
+        result = self.service.validate_user_details('unknown')
+        self.assertFalse(result['valid'])
+        self.assertEqual(result['reason_code'], 'user_not_found')
+        for value in ('', ' ', None, 42, 'id\nother'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.service.validate_user_details(value)
+
+    def test_watch_creation_checks_details_and_queues_deliverable_reminder(self):
+        watch = self.watch()
+        self.assertEqual(watch['user_validation']['missing_fields'], ['payment_method'])
+        reminder = self.store.list('messages')[0]
+        self.assertEqual(reminder['kind'], 'user_details_reminder')
+        self.assertIn('payment method', reminder['body'])
+        self.assertIn('/profile', reminder['body'])
+        self.assertNotIn('test_ok', reminder['body'])
+        self.service.deliver(reminder['id'])
+        self.assertEqual(self.store.get('messages',reminder['id'])['status'], 'delivered')
+        self.assertEqual(self.store.list('conversations'), [])
+
+    def test_complete_user_creates_watch_without_a_reminder(self):
+        self.payment()
+        self.assertTrue(self.watch()['user_validation']['valid'])
+        self.assertEqual(self.store.list('messages'), [])
+
+    def test_missing_email_never_invents_a_recipient(self):
+        self.user['email'] = ''
+        self.store.put('accounts',self.user)
+        watch = self.watch()
+        self.assertIn('email',watch['user_validation']['missing_fields'])
+        self.assertEqual(self.store.list('messages'), [])
+
+    def test_deleted_watch_cancels_its_profile_reminder(self):
+        watch = self.watch()
+        self.service.delete_watch(watch['id'])
+        reminder = self.store.list('messages')[0]
+        self.assertEqual(reminder['status'], 'cancelled')
+        self.service.deliver(reminder['id'])
+        self.assertEqual(self.store.get('messages',reminder['id'])['status'], 'cancelled')
+
+    def test_completed_profile_cancels_an_unsent_stale_reminder(self):
+        self.watch()
+        reminder = self.store.list('messages')[0]
+        self.payment()
+        self.service.deliver(reminder['id'])
+        self.assertEqual(self.store.get('messages',reminder['id'])['status'],'cancelled')
+
+    def test_queued_reminders_do_not_thread_different_watches_together(self):
+        self.watch()
+        self.watch()
+        for reminder in self.store.list('messages'):
+            self.service.deliver(reminder['id'])
+        for reminder in self.store.list('messages'):
+            self.assertEqual(reminder['status'],'delivered')
+            self.assertNotIn('in_reply_to',reminder)
+            self.assertNotIn('references',reminder)
+
+    def test_agent_calls_validator_then_emails_missing_details_and_stops(self):
+        conversation, event = self.episode()
+        result = Agent(self.store,self.provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
+        self.assertEqual(result['state'], 'waiting_information')
+        traces = self.store.list('traces')
+        self.assertEqual([t['name'] for t in traces], ['validate_user_details','contact_user'])
+        self.assertEqual(traces[0]['arguments'], {'user_id':self.user['id']})
+        self.assertEqual(self.store.list('attempts'), [])
+        notice = next(m for m in self.store.list('messages') if m['status']=='queued')
+        self.assertIn('payment method',notice['body'])
+        self.assertIn('/profile',notice['body'])
+        Agent(self.store,self.provider,ScriptedModel()).run(conversation['id'],event['id'])
+        self.assertEqual(len(self.store.list('traces')), 2)
+
+    def test_agent_exposes_owner_id_and_rejects_other_users(self):
+        self.payment()
+        conversation, event = self.episode()
+        seen = []
+        class WrongUser:
+            def respond(model,context,history,tools):
+                seen.append(copy.deepcopy(context))
+                return {'calls':[{'id':'wrong-user','name':'validate_user_details',
+                                  'arguments':{'user_id':'google_other'}}]}
+        Agent(self.store,self.provider,WrongUser(),tool_budget=1).run(conversation['id'],event['id'])
+        self.assertEqual(seen[0]['user_id'],self.user['id'])
+        self.assertEqual(self.store.list('traces')[0]['result']['reason_code'],'invalid_arguments')
+        self.assertNotIn('pm_saved_private',json.dumps(seen))
+
+    def test_profile_completion_allows_a_later_reply_to_book(self):
+        conversation, event = self.episode()
+        Agent(self.store,self.provider,ScriptedModel()).run(conversation['id'],event['id'])
+        self.payment()
+        for message in self.store.list('messages'):
+            if message['status']=='queued': self.service.deliver(message['id'])
+        event = self.service.reply(conversation['id'],'Payment is saved. Please reserve it.')
+        result = Agent(self.store,self.provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
+        self.assertEqual(result['state'],'confirmed')
+        self.assertEqual(len(self.store.list('attempts')),1)
+        traces = [t['name'] for t in self.store.list('traces') if t['episode_id']==result['id']]
+        self.assertEqual(traces, ['validate_user_details','lookup_availability','make_booking'])
+
+    def test_confirmed_followup_validates_without_changing_known_booking(self):
+        self.payment()
+        conversation, event = self.episode()
+        Agent(self.store,self.provider,ScriptedModel(authorize=True)).run(conversation['id'],event['id'])
+        for message in self.store.list('messages'):
+            if message['status']=='queued': self.service.deliver(message['id'])
+        with self.store.transaction() as conn:
+            conn.execute('DELETE FROM payment_methods')
+        event = self.service.reply(conversation['id'],'Did you book the reservation?')
+        result = Agent(self.store,self.provider,ScriptedModel()).run(conversation['id'],event['id'])
+        self.assertEqual(result['state'],'confirmed')
+        self.assertEqual(self.store.get('watches',conversation['watch_id'])['state'],'confirmed')
+        self.assertEqual(len(self.store.list('attempts')),1)
+        traces = [t['name'] for t in self.store.list('traces') if t['episode_id']==result['id']]
+        self.assertEqual(traces,['validate_user_details','contact_user'])
+        notice = next(m for m in self.store.list('messages') if m['status']=='queued')['body']
+        self.assertIn('confirmed',notice)
+        self.assertIn('future',notice)
+
+    def test_booking_rechecks_details_even_if_the_model_skips_validator(self):
+        conversation, event = self.episode()
+        class SkipValidation(ScriptedModel):
+            def respond(model,context,history,tools):
+                return super().respond(dict(context,user_id=None),history,tools)
+        result = Agent(self.store,self.provider,SkipValidation(authorize=True)).run(conversation['id'],event['id'])
+        self.assertEqual(result['state'],'waiting_information')
+        self.assertEqual(self.store.list('attempts'),[])
+        self.assertEqual(self.provider.bookings(),[])
+
+    def test_payment_removed_after_validation_blocks_booking(self):
+        self.payment()
+        conversation, event = self.episode()
+        store = self.store
+        class RemovedPayment(ScriptedModel):
+            def respond(model,context,history,tools):
+                result = super().respond(context,history,tools)
+                if result['calls'][0]['name']=='make_booking':
+                    with store.transaction() as conn:
+                        conn.execute('DELETE FROM payment_methods')
+                return result
+        result = Agent(self.store,self.provider,RemovedPayment(authorize=True)).run(conversation['id'],event['id'])
+        self.assertEqual(result['state'],'waiting_information')
+        self.assertEqual(self.store.list('attempts'),[])
+
+    def test_validator_tool_and_prompts_are_part_of_actual_agent_contract(self):
+        schema = next(t for t in TOOL_SCHEMAS if t['name']=='validate_user_details')
+        self.assertEqual(schema['parameters']['required'],['user_id'])
+        self.assertFalse(schema['parameters']['additionalProperties'])
+        self.assertIn('tools/validate_user_details.md',prompt_paths())
+        prompt = compose_prompt()
+        for text in ('# Tool: validate_user_details','`user_id`','payment_method','/profile'):
+            self.assertIn(text,prompt)
+
+
+if __name__ == '__main__':
+    unittest.main()
