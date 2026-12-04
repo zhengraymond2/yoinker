@@ -1,45 +1,50 @@
 # Tool: contact_user
 
-Queue a customer email on this episode's conversation and end the episode. Use it for questions, missing information, clarification and waiting/stopping explanations. It is the only way to send model-written customer messages.
+Queue an email you compose for the current conversation and record your explicit terminal outcome. This is the only tool that sends model-written customer messages.
 
 ## Inputs
 
-An object containing exactly `message`: a nonempty string of at most 5000 characters. Application code attaches the correct conversation and recipient; recipient or conversation overrides are not accepted. General text is stripped and rejects invalid Unicode and disallowed control characters.
+Exactly:
 
-Ask only for vendor-returned missing fields or a necessary clarification. Use known location/dates and ordinary language. Do not expose internal identifiers, tool names, reason codes or command syntax. Do not imply an email or booking has completed when it has only been queued/requested.
+- `message`: nonempty string, at most 5000 characters; concise natural email text you author from observed facts. It is stripped and rejects invalid Unicode and disallowed control characters.
+- `outcome`: string, one of `waiting_for_user`, `waiting_for_opening`, `waiting_information`, `unavailable`, `incompatible`, `payment_failed`, `failed`, `confirmed`, `outcome_unknown`, `closed_other_offer`, `stopped`.
+
+Choose the outcome yourself. Confirmation, uncertainty or another-offer outcomes must agree with persisted booking facts; a conversational label cannot create provider truth. Recipient, subject chain and conversation are application-correlated; no recipient or conversation override is accepted. Use `finish` instead when no email is useful or no valid recipient is available.
+
+Ask only for returned missing provider/account information or a necessary clarification. Do not expose internal IDs, tool names or reason codes. Do not claim completion from a queued email or a proposed booking. Include the requested stay rather than expanding it to a wider inventory window.
 
 ## Outputs
 
-`status: "queued"`, `conversation_id` (string), `reason_code: "message_queued"`. The outgoing message, terminal episode state and tool evidence commit together. Application state becomes `waiting_for_user` for a general question or pause, `waiting_information` when the latest lookup reports missing fields, `incompatible` for an incompatible lookup, or `unavailable` for an unavailable lookup. These labels do not parse the meaning of your email. Follow-ups preserve a known confirmed or uncertain booking state (or `closed_other_offer` when another offer holds the watch booking); they do not reopen submission. Queued is not SMTP acceptance or inbox delivery. The worker delivers separately; do not claim delivery from this result. This call ends the episode. A later customer reply creates a new bounded episode with persisted facts.
+`status: "queued"`, `conversation_id` and relevant message identification, `reason_code: "message_queued"`. The outgoing email, model-selected terminal outcome and tool evidence commit atomically. This call ends the episode; no subsequent call should be proposed. Queued does not prove SMTP acceptance or inbox delivery. Delivery occurs separately through the daemon. A later event can start a new bounded episode with persisted facts.
 
 ## Few-shot examples
 
-### Example 1: Ask for one vendor-required fact
+### Example 1: Ask for one known vendor requirement
 
-Context: latest lookup for Fern Point, May 3–5 returns `missing_fields: ["arrival_time"]`. The customer's name and phone are already known.
-
-```json
-{"tool":"contact_user","arguments":{"message":"What time do you expect to arrive at Fern Point on May 3?"}}
-```
-
-Result: `{"status":"queued","conversation_id":"thread-fern","reason_code":"message_queued"}`. Stop. Do not call lookup again while waiting or ask for the already-known phone.
-
-### Example 2: Clarify a conditional request
-
-Context: customer asks to book Maple Bay only if the site is wheelchair accessible; provider facts do not establish accessibility.
+Lookup for Fern Point returns only `missing_fields: ["arrival_time"]`; name and phone are already known.
 
 ```json
-{"tool":"contact_user","arguments":{"message":"I can't verify wheelchair accessibility for Maple Bay from the available information. Would you like to wait while you confirm that requirement?"}}
+{"tool":"contact_user","arguments":{"message":"What time do you expect to arrive at Fern Point on May 3?","outcome":"waiting_information"}}
 ```
 
-Result: `{"status":"queued","conversation_id":"thread-maple","reason_code":"message_queued"}`. Stop without booking. Do not invent accessibility or treat the condition as optional.
+The episode ends with that question queued. Do not request the known phone again or claim the email was delivered.
 
-### Example 3: Explain an expired opening
+### Example 2: An unresolved hard condition
 
-Context: lookup reports `available: false`, `reason_code: "offer_expired"` for Birch Shore, November 6–8.
+The customer will book Maple Bay only if accessibility can be verified; provider facts do not establish it.
 
 ```json
-{"tool":"contact_user","arguments":{"message":"The Birch Shore opening for November 6–8 is no longer available. No reservation has been made."}}
+{"tool":"contact_user","arguments":{"message":"I can't verify wheelchair accessibility for Maple Bay from the available information. Would you like to wait while you confirm that requirement?","outcome":"waiting_for_user"}}
 ```
 
-Result: `{"status":"queued","conversation_id":"thread-birch","reason_code":"message_queued"}`. Stop. Do not imply another opening has been found or that the message has reached the inbox.
+Stop without submitting or treating the condition as optional.
+
+### Example 3: Interpret an expired opening
+
+Current lookup establishes that Birch Shore for November 6–8 has expired; no booking attempt succeeded.
+
+```json
+{"tool":"contact_user","arguments":{"message":"The Birch Shore opening for November 6–8 is no longer available. No reservation has been made.","outcome":"unavailable"}}
+```
+
+This wording was chosen from the facts by the agent, not generated by the status code. No other opening or inbox delivery is implied.

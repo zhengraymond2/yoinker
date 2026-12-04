@@ -1,68 +1,64 @@
 # Tool: make_booking
 
-Submit the selected authorized reservation after a fresh successful lookup. Application code checks current client details and email evidence, then the provider revalidates availability, compatibility and requirements. A model request alone does not establish success.
+Request one submission for the selected authorized stay after a fresh successful lookup. Application code validates current evidence and durable constraints; the provider then revalidates inventory/compatibility/requirements. The result returns to the model for interpretation. No customer email or business-stage decision is generated from a status code.
 
 ## Inputs
 
-An object containing exactly:
+Exactly:
 
-- `offer_id`: nonempty string of at most 128 characters, no control characters; must equal selected `offer.id`.
-- `authorization`: object containing exactly `message_id`, `client_version`, `quote`:
-  - `message_id`: nonempty string identifying the latest persisted inbound message, equal to `latest_email.id`. Use the local identifier, not the transport header Message-ID.
-  - `client_version`: integer at least 1, never a boolean; must match the current persisted client and the fresh lookup's returned version.
-  - `quote`: nonempty string, at most 100000 characters, copied exactly from the latest raw inbound body. It must convey the customer's clear current permission for the selected opening and current details. Include conditions or changed details that affect its meaning; never select quoted old consent or invent text.
+- `offer_id`: nonempty string of at most 128 characters, no controls; must equal selected `offer.id`.
+- `authorization`: object containing exactly:
+  - `message_id`: nonempty local identifier of the latest persisted inbound message, equal to `latest_email.id`; not a transport header Message-ID.
+  - `client_version`: integer at least 1, never boolean; must match persisted facts and the fresh lookup's version.
+  - `quote`: nonempty exact substring of the latest raw inbound body, at most 100000 characters, conveying clear current permission for the selected stay/current details. Include relevant changed facts or conditions; never select quoted old consent, omit a negation/condition or invent text.
 
-You decide semantic intent from the whole email/thread, not an exact phrase. Application checks ensure the quote occurs in the latest body, correct sender/thread eligibility, matching versions, freshness, watch state and safe submission history. Passing provenance checks does not make a misleading/quoted/conditional snippet valid permission. No client override, recipient override or submission/idempotency key is accepted. Client facts and the submission key come from application state.
+You interpret intent from the whole context. Application checks verify provenance, freshness, current versions, registered readiness, watch state and prior attempts; they do not establish semantic consent for you. No client, recipient or idempotency-key override is accepted. A current email can authorize changed facts after those facts are revalidated. A newly detected opening with no inbound email cannot supply authorization.
 
-For registered users, first call `validate_user_details` with runtime `user_id` and obtain `valid: true`. Call only after lookup also returns available, compatible and no missing fields. Changed facts require a lookup of those facts. A latest email that explicitly authorizes those changed details can provide evidence using the newly returned client version. If permission is unclear, use `contact_user` instead.
+Call only when lookup is available/compatible with no missing requirements, hard conditions are met and permission is clear. Existing confirmed, submitted or uncertain attempts block another local submission, including another offer of the same watch.
 
 ## Outputs
 
-An object with `status`, `reason_code` and relevant structured details. Details can include string `offer_id`/`booking_id`, arrays `required_fields`/`missing_fields`, object `constraints`, boolean `retryable`; optional details must not be assumed present.
+An object with `status`, `reason_code` and relevant structured details. Details can include string `offer_id`/`booking_id`, arrays `required_fields`/`missing_fields`, object `constraints`, boolean `retryable`; optional fields must not be assumed present. Inspect the actual result, then choose your next action, often opening outcome guidance and authoring a message.
 
-| Status | Meaning and action |
+| `status` | Evidence to interpret |
 | --- | --- |
-| `confirmed` | Provider returned authoritative confirmation, with `booking_id` when supplied. Application records it and sends the outcome notice. Stop; never submit again. |
-| `needs_information` | Missing requirements or application authorization/validation. Use returned `missing_fields`, never invented requirements. A submitted provider outcome ends waiting for information; pre-submission guard results such as `authorization_evidence_invalid` or `fresh_lookup_required` can require clarification or a fresh lookup. |
-| `unavailable` | Removed, expired or disappeared before submission. Application sends the result notice and stops. |
-| `payment_failed` | Supplied synthetic reference declined. Application reports failure and stops; await customer correction. |
-| `failed` | Known unsuccessful technical, validation or compatibility outcome. Application records it and stops. A `retryable` hint is not permission for blind resubmission. |
-| `outcome_unknown` | Submission may have succeeded but confirmation is unavailable. Application reports uncertainty and stops. Never retry or claim either confirmed success or definite failure. Reconciliation is required. |
+| `confirmed` | Authoritative provider confirmation, with `booking_id` when supplied. Do not submit again. You compose any confirmation email and explicitly finish. |
+| `needs_information` | Required information, readiness or validation is missing. Use actual returned fields/details. `authorization_evidence_invalid` requires valid latest-email evidence or clarification; `fresh_lookup_required` requires fresh current validation. Neither warrants invented facts. |
+| `unavailable` | Removed, expired or disappeared inventory; no successful confirmation is established by this result. Explain observed facts or finish without another email. |
+| `payment_failed` | Supplied payment reference was rejected; this attempt is not confirmed. Decide an appropriate supported follow-up without requesting card data by email. |
+| `failed` | Known unsuccessful technical, compatibility or validation outcome. `retryable` is not permission to blindly repeat a submission. |
+| `outcome_unknown` | Submission may have succeeded but confirmation is unavailable. Preserve uncertainty and do not repeat or claim definite success/failure. No exposed tool performs external reconciliation. |
 
-Before submission, `authorization_evidence_invalid` means the evidence does not match the latest eligible inbound message, its actual body quote or the current client version. Use the whole current email context; ask for clarification rather than manufacture evidence. Separately, `fresh_lookup_required` means the current persisted client version has not been freshly validated in this episode; perform the appropriate lookup before considering submission. Neither guard result confirms a provider attempt.
-
-Reason codes include `booking_confirmed`, `required_information_missing`, `synthetic_payment_declined`, `technical_error_known_unsuccessful`, `booking_response_lost`, `submission_response_unavailable`, `invalid_provider_response`, `existing_attempt`, `authorization_evidence_invalid` and `fresh_lookup_required`. Respect the actual returned code/details. An existing confirmed, submitted or uncertain attempt blocks a new local submission, including another offer for the same watch.
-
-Application code rechecks the registered profile before submission. `user_details_missing` or `user_not_found` returns `valid: false`, `missing_fields` and `profile_path`; no submission occurred. Email through `contact_user` about the returned missing details and direct the customer to their profile, then stop. Do not send synthetic payment-reference requests to registered users.
+Reason codes include `booking_confirmed`, `required_information_missing`, `synthetic_payment_declined`, `technical_error_known_unsuccessful`, `booking_response_lost`, `submission_response_unavailable`, `invalid_provider_response`, `existing_attempt`, `authorization_evidence_invalid` and `fresh_lookup_required`. A readiness guard can instead return `user_details_missing` with saved-profile requirements. Use the actual details. For `existing_attempt`, compare its `offer_id` with the selected offer; do not attribute a different reservation's result to this opening.
 
 ## Few-shot examples
 
-### Example 1: Confirmed booking with clear permission
+### Example 1: Known confirmation returns to the model
 
-Context: latest email `mail-31` says "Please reserve Oak Landing for September 12–14 for our party of two." Fresh lookup validates the known party of two, complete requirements and `client_version: 4`.
+Latest email `mail-31`: "Please reserve Oak Landing for September 12–14 for our party of two." Fresh lookup validates complete details at version 4.
 
 ```json
 {"tool":"make_booking","arguments":{"offer_id":"oak-september","authorization":{"message_id":"mail-31","client_version":4,"quote":"Please reserve Oak Landing for September 12–14 for our party of two."}}}
 ```
 
-Result: `{"status":"confirmed","reason_code":"booking_confirmed","offer_id":"oak-september","booking_id":"confirmation-oak"}`. Stop; application queues confirmation. Do not submit again or promise delivery.
+Result: `{"status":"confirmed","reason_code":"booking_confirmed","offer_id":"oak-september","booking_id":"confirmation-oak"}`. Open outcome guidance if needed, then choose a confirmation message with `contact_user`/`outcome: "confirmed"`, or finish if an equivalent response is already recorded. Application code does not supply the wording.
 
-### Example 2: New details and permission in the same email
+### Example 2: Changed details and payment failure
 
-Context: latest email `mail-42` says "There will be three of us instead of two. Please book Willow Inlet for all three." Lookup with `group_size: 3` returns available/compatible, no missing fields, and new `client_version: 6`.
+Latest email `mail-42`: "There will be three of us instead of two. Please book Willow Inlet for all three." A new compatible/complete lookup returns version 6.
 
 ```json
 {"tool":"make_booking","arguments":{"offer_id":"willow-april","authorization":{"message_id":"mail-42","client_version":6,"quote":"There will be three of us instead of two. Please book Willow Inlet for all three."}}}
 ```
 
-Result: `{"status":"payment_failed","reason_code":"synthetic_payment_declined"}`. Stop; application explains the failure. Do not change or invent the payment reference, reuse the old client version or retry automatically.
+Result: `{"status":"payment_failed","reason_code":"synthetic_payment_declined"}`. Interpret this result, choose a supported explanation and terminal outcome yourself. Do not invent a replacement reference or retry automatically.
 
 ### Example 3: Lost response after submission
 
-Context: latest email `mail-58` says "Yes, reserve Spruce Creek for October 9–11." Fresh lookup is complete and compatible at `client_version: 2`.
+Latest email `mail-58` says "Yes, reserve Spruce Creek for October 9–11." Current lookup validates version 2.
 
 ```json
 {"tool":"make_booking","arguments":{"offer_id":"spruce-october","authorization":{"message_id":"mail-58","client_version":2,"quote":"Yes, reserve Spruce Creek for October 9–11."}}}
 ```
 
-Result: `{"status":"outcome_unknown","reason_code":"booking_response_lost"}`. Stop. The provider may already hold the booking. Application reports uncertainty; do not call this tool again, claim success or declare no booking exists.
+Result: `{"status":"outcome_unknown","reason_code":"booking_response_lost"}`. Open outcome/recovery guidance as useful. You decide whether to explain uncertainty or finish without a duplicate email, but never call this tool again to discover whether the first request succeeded.

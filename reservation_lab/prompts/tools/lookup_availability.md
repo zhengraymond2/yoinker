@@ -46,7 +46,7 @@ Changed facts increment the client version and require fresh validation. Neither
 Context: selected offer `harbor-july`; customer has supplied all these facts and asks to reserve it.
 
 ```json
-{"tool":"lookup_availability","arguments":{"offer_id":"harbor-july","client":{"name":"Alex","email":"alex@example.test","phone":null,"group_size":3,"vehicle_type":"tent","vehicle_length":0,"payment_reference":"test_alex","arrival_time":null}}}
+{"tool":"lookup_availability","arguments":{"offer_id":"harbor-july","client":{"name":"Alex","email":"alex@example.test","phone":null,"address":null,"group_size":3,"vehicle_type":"tent","vehicle_length":0,"payment_reference":"test_alex","arrival_time":null}}}
 ```
 
 Result: `{"offer_id":"harbor-july","available":true,"compatible":true,"required_fields":["name","email","payment_reference"],"missing_fields":[],"reason_code":"available","constraints":{"max_group_size":5},"client_version":1}`.
@@ -55,10 +55,10 @@ Next: booking may proceed only with clear latest-email permission and current ev
 
 ### Example 2: Persist a partial reply and ask only for what remains
 
-Context: legacy unowned local fixture (`user_id: null`), known name/email/group/vehicle, no synthetic payment reference or arrival time. Customer supplies only "We expect to arrive at 18:30." Registered users instead complete missing payment registration in `/profile`.
+Context: offline unowned fixture (`user_id: null`), known name/email/group/vehicle, no synthetic payment reference or arrival time. Customer supplies only "We expect to arrive at 18:30." Registered users instead complete missing payment registration in `/profile`.
 
 ```json
-{"tool":"lookup_availability","arguments":{"offer_id":"ridge-september","client":{"name":"Morgan","email":"morgan@example.test","phone":null,"group_size":2,"vehicle_type":"car","vehicle_length":0,"payment_reference":null,"arrival_time":"18:30"}}}
+{"tool":"lookup_availability","arguments":{"offer_id":"ridge-september","client":{"name":"Morgan","email":"morgan@example.test","phone":null,"address":null,"group_size":2,"vehicle_type":"car","vehicle_length":0,"payment_reference":null,"arrival_time":"18:30"}}}
 ```
 
 Result: `{"available":true,"compatible":true,"required_fields":["arrival_time","payment_reference"],"missing_fields":["payment_reference"],"reason_code":"required_information_missing","client_version":3}`.
@@ -70,7 +70,7 @@ Next: `contact_user` asks for the synthetic payment reference only. Do not ask a
 Context: customer says "We'll bring a 32-foot RV instead of the car." Existing details are otherwise known.
 
 ```json
-{"tool":"lookup_availability","arguments":{"offer_id":"bay-october","client":{"name":"Jamie","email":"jamie@example.test","phone":null,"group_size":4,"vehicle_type":"rv","vehicle_length":32,"payment_reference":"test_jamie","arrival_time":null}}}
+{"tool":"lookup_availability","arguments":{"offer_id":"bay-october","client":{"name":"Jamie","email":"jamie@example.test","phone":null,"address":null,"group_size":4,"vehicle_type":"rv","vehicle_length":32,"payment_reference":"test_jamie","arrival_time":null}}}
 ```
 
 Result: `{"available":true,"compatible":false,"required_fields":["name","email","payment_reference"],"missing_fields":[],"reason_code":"vehicle_length_exceeded","constraints":{"max_vehicle_length":25},"client_version":2}`.
