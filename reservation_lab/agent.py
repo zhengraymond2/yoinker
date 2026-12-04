@@ -26,7 +26,7 @@ OUTCOMES = ('waiting_for_opening','waiting_for_user','waiting_information','unav
 
 CLIENT_SCHEMA = {'type':'object','properties':CLIENT_PROPERTIES,'required':list(CLIENT_PROPERTIES),'additionalProperties':False}
 TOOL_SCHEMAS = [
-    {'type':'function', 'name':'validate_user_details', 'description':'Return this watch owner\'s saved name, email and payment-method readiness, required fields and missing fields. Only the persisted watch owner may be checked.', 'strict':True,
+    {'type':'function', 'name':'validate_user_details', 'description':'After an opening is detected, return this watch owner\'s saved name, email and payment-method readiness, required fields and missing fields. Only the persisted watch owner may be checked.', 'strict':True,
      'parameters':{'type':'object','properties':{'user_id':{'type':'string'}},'required':['user_id'],'additionalProperties':False}},
     {'type':'function', 'name':'lookup_availability', 'description':'Revalidate the selected reservation with all currently known client details. Returns vendor-supplied requirements and compatibility. Unknown values should be null.', 'strict':True,
      'parameters':{'type':'object','properties':{'offer_id':{'type':'string'},'client':CLIENT_SCHEMA},'required':['offer_id','client'],'additionalProperties':False}},
@@ -336,6 +336,8 @@ class Agent:
         if name == 'validate_user_details':
             if set(arguments) != {'user_id'}:
                 raise ValueError('validate_user_details requires only user_id')
+            if not conversation.get('offer_id'):
+                raise ValueError('User details are checked only after an opening is detected')
             watch = self.store.get('watches',conversation['watch_id'])
             if not watch.get('user_id') or arguments['user_id'] != watch['user_id']:
                 raise ValueError('Tool may only validate the selected watch owner')

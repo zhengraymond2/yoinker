@@ -29,10 +29,10 @@ Wait for a later event without sending another copy.
 
 ### Example 2: No authorized recipient
 
-A watch setup event has incomplete saved details and no usable authorized email address.
+A watch setup event has no selected opening and no usable authorized email address. Missing customer details do not prevent an active watch.
 
 ```json
-{"tool":"finish","arguments":{"outcome":"waiting_information","reason":"The profile needs an email address before a customer message can be sent."}}
+{"tool":"finish","arguments":{"outcome":"waiting_for_opening","reason":"The watch is active with no selected opening or authorized email recipient; defer customer-detail checks until an opening is detected."}}
 ```
 
 Do not invent an address or claim a reminder was sent.

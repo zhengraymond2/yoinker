@@ -26,7 +26,7 @@ class ScriptedModel:
             call=('open_prompt',{'name':'watch' if trigger=='watch_created' else 'email'})
         elif last and last['name']=='make_booking' and results[-1]['name']!='open_prompt':
             call=('open_prompt',{'name':'outcome'})
-        elif context.get('user_id') and not any(e['name']=='validate_user_details' for e in business):
+        elif context.get('offer') and context.get('user_id') and not any(e['name']=='validate_user_details' for e in business):
             call=('validate_user_details',{'user_id':context['user_id']})
         else:
             readiness=next((e['result'] for e in reversed(business) if e['name']=='validate_user_details' or e['result'].get('profile_path')),None)
@@ -57,9 +57,16 @@ class ScriptedModel:
             elif readiness and not readiness['valid']:
                 if not context['communication']['recipient']:
                     call=('finish',{'outcome':'waiting_information','reason':'No saved account email is available.'})
-                else:call=('contact_user',{'message':self._profile_message(readiness),'outcome':'waiting_information'})
+                else:
+                    message=self._profile_message(readiness)
+                    call=('contact_user',{'message':message,'outcome':'waiting_information'})
             elif trigger=='watch_created':
-                call=('finish',{'outcome':'waiting_for_opening','reason':'The watch is active; wait for an opening.'})
+                if context['communication']['recipient']:
+                    call=('contact_user',{'message':self._watch_message(context['watch']),'outcome':'waiting_for_opening'})
+                else:
+                    call=('finish',{'outcome':'waiting_for_opening','reason':'No saved recipient email is available.'})
+            elif not context.get('offer'):
+                call=('finish',{'outcome':'waiting_for_opening','reason':'The watch is active; wait for an opening before checking customer details.'})
             elif trigger=='opening_detected':
                 watch=context['watch']
                 def human(value):
@@ -85,6 +92,15 @@ class ScriptedModel:
         if call[0] not in exposed:
             call=('open_prompt',{'name':'reservation' if call[0] in {'lookup_availability','make_booking'} else 'outcome'})
         return {'calls':[{'id':new_id(),'name':call[0],'arguments':call[1]}],'text':'','usage':None}
+
+    @staticmethod
+    def _watch_message(watch):
+        message=(f"Your watch for {watch['location']} from {watch['start_date']} to {watch['end_date']} "
+                 f"is active for {watch['group_size']} guests.")
+        if watch.get('vehicle_type'):message+=f" Vehicle: {watch['vehicle_type']}."
+        if watch.get('vehicle_length') is not None:message+=f" Vehicle length: {watch['vehicle_length']}."
+        if watch.get('preferences'):message+=f" Preferences: {watch['preferences']}."
+        return message+" I'll email you when a matching opening is found so you can decide whether to reserve it. No reservation has been made."
 
     @staticmethod
     def _profile_message(result):

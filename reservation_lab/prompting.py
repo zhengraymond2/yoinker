@@ -7,7 +7,7 @@ retain the exact content, resource list and hash for replay and evaluation.
 import hashlib
 from importlib.resources import files
 
-PROMPT_VERSION = 'reservation-agent-v6-agent-workflow'
+PROMPT_VERSION = 'reservation-agent-v7-deferred-profile-validation'
 STAGE_RESOURCES = {
     'watch': ('watch.md', 'tools/open_prompt.md', 'tools/validate_user_details.md',
               'tools/contact_user.md', 'tools/finish.md'),

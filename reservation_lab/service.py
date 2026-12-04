@@ -48,10 +48,10 @@ class Service:
         group_size (1..20), vehicle_type, vehicle_length (0..60), optional
         preferences and client details. Unknown and malformed values are rejected.
         ``user_id`` optionally identifies a saved account. Account-owned watches
-        also record registered name/email/payment readiness and queue an agent
-        event; the model decides whether any profile email is needed. Unowned local fixtures skip
-        registration checks. The returned ``user_validation`` is a creation-time
-        result, not permission to skip validation on later replies or bookings.
+        queue an agent event for an initial watch email without requiring
+        complete profile or payment information. Readiness checks start after
+        an opening is detected and are repeated before booking. Unknown account
+        IDs are rejected.
         """
         validated = validate_watch(data)
         client = {'id': new_id(), 'version': 1, 'details': validated.pop('client', {})}
@@ -60,10 +60,12 @@ class Service:
             watch['user_id'] = user_id
         with self.store.transaction() as conn:
             if user_id is not None:
-                watch['user_validation'] = self.validate_user_details(user_id, conn)
-                if watch['user_validation']['reason_code'] == 'user_not_found':
+                user_id = clean_text(user_id, 'user_id', 512)
+                if not user_id or any(ord(c) < 32 or ord(c) == 127 for c in user_id):
+                    raise ValueError('user_id must be nonempty single-line text')
+                if not self.store.get('accounts', user_id, conn):
                     raise ValueError('Unknown registered user')
-                watch['user_id'] = watch['user_validation']['user_id']
+                watch['user_id'] = user_id
             self.store.put('clients', client, conn)
             self.store.put('watches', watch, conn)
             if user_id is not None:
@@ -168,6 +170,8 @@ class Service:
                                     'client_id': watch['client_id'], 'state': 'queued',
                                     'email_subject':self._new_subject(current,len(conversations)+1),
                                     'created_at': self.store.clock()}
+                    if current.get('user_id'):
+                        conversation['recipient_source'] = 'account'
                     self.store.put('conversations', conversation, conn)
                     self.store.event('agent_episode', {'conversation_id':conversation['id'],
                         'watch_id':watch['id'],'offer_id':offer['id'],'trigger':'opening_detected'},

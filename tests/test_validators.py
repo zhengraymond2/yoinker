@@ -53,15 +53,19 @@ class ValidatorTests(unittest.TestCase):
 
     def episode(self, watch=None):
         watch = watch or self.watch()
-        self.provider.expose(dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03',
-            required_fields=['name','email','payment_reference']))
-        poll_and_notify(self.service)
-        conversation = next(c for c in self.store.list('conversations') if c['watch_id']==watch['id'] and c.get('offer_id'))
+        conversation = self.opening(watch)
         for message in self.store.list('messages'):
             if message['status']=='queued':
                 self.service.deliver(message['id'])
         event = self.service.reply(conversation['id'], 'Please reserve this opening.')
         return conversation, event
+
+    def opening(self, watch=None):
+        watch = watch or self.watch()
+        self.provider.expose(dict(location='Lake', start_date='2035-07-01', end_date='2035-07-03',
+            required_fields=['name','email','payment_reference']))
+        poll_and_notify(self.service)
+        return next(c for c in self.store.list('conversations') if c['watch_id']==watch['id'] and c.get('offer_id'))
 
     def test_saved_account_is_checked_instead_of_synthetic_booking_reference(self):
         result = self.service.validate_user_details(self.user['id'])
@@ -96,42 +100,122 @@ class ValidatorTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.service.validate_user_details(value)
 
-    def test_watch_creation_checks_details_and_queues_deliverable_reminder(self):
+    def test_watch_creation_defers_missing_details_until_an_opening(self):
         watch = self.watch()
-        self.assertEqual(watch['user_validation']['missing_fields'], ['payment_method'])
-        reminder = self.store.list('messages')[0]
-        self.assertIsNotNone(reminder['conversation_id'])
+        self.assertEqual(watch['state'], 'active')
+        self.assertNotIn('user_validation', watch)
+        self.assertNotIn('validate_user_details', [t['name'] for t in self.store.list('traces')])
+        for message in self.store.list('messages'):
+            self.assertNotIn('/profile', message['body'])
+            self.assertNotIn('payment method', message['body'])
+        self.assertEqual(self.store.list('conversations')[0]['state'], 'waiting_for_opening')
+        self.assertEqual(self.service.poll(), 0)
+
+        conversation = self.opening(watch)
+        traces = [t for t in self.store.list('traces') if t['conversation_id']==conversation['id']]
+        validation = next(t for t in traces if t['name']=='validate_user_details')
+        self.assertEqual(validation['result']['missing_fields'], ['payment_method'])
+        reminder = next(m for m in self.store.list('messages') if m['conversation_id']==conversation['id'])
         self.assertIn('payment method', reminder['body'])
         self.assertIn('/profile', reminder['body'])
         self.assertNotIn('test_ok', reminder['body'])
         self.service.deliver(reminder['id'])
         self.assertEqual(self.store.get('messages',reminder['id'])['status'], 'delivered')
-        self.assertEqual(len(self.store.list('conversations')),1)
-        self.assertIsNone(self.store.list('conversations')[0]['offer_id'])
 
-    def test_complete_user_creates_watch_without_a_reminder(self):
-        self.payment()
-        self.assertTrue(self.watch()['user_validation']['valid'])
+    def test_watch_can_be_created_without_any_profile_or_client_details(self):
+        self.store.put('accounts', {'id':self.user['id']})
+        watch = create_watch_and_prepare(self.service, WATCH, user_id=self.user['id'])
+        self.assertEqual(watch['state'], 'active')
+        self.assertNotIn('user_validation', watch)
         self.assertEqual(self.store.list('messages'), [])
+        self.assertNotIn('validate_user_details', [t['name'] for t in self.store.list('traces')])
+
+    def test_registered_opening_uses_account_email_without_client_details(self):
+        watch = create_watch_and_prepare(self.service, WATCH, user_id=self.user['id'])
+        conversation = self.opening(watch)
+        self.assertEqual(conversation['state'], 'waiting_information')
+        notice = next(m for m in self.store.list('messages') if m['conversation_id']==conversation['id'])
+        self.assertEqual(notice['to'], self.user['email'])
+
+    def test_validator_cannot_check_setup_without_an_opening(self):
+        watch = self.service.create_watch(WATCH, user_id=self.user['id'])
+        conversation = next(c for c in self.store.list('conversations') if c['watch_id']==watch['id'])
+        event = next(e for e in self.store.events() if e['kind']=='agent_episode')
+        class PrematureValidation:
+            def respond(model, context, history, tools):
+                return {'calls':[{'id':'early-check','name':'validate_user_details',
+                                  'arguments':{'user_id':context['user_id']}}]}
+        result = Agent(self.store, self.provider, with_guidance(PrematureValidation()), tool_budget=2).run(conversation['id'], event['id'])
+        self.assertEqual(result['state'], 'budget_exhausted')
+        self.assertEqual(self.store.list('traces')[-1]['result']['reason_code'], 'invalid_arguments')
+        self.assertEqual(self.store.list('messages'), [])
+
+    def test_setup_reply_still_waits_without_validating_missing_details(self):
+        self.watch()
+        notice = self.store.list('messages')[0]
+        self.service.deliver(notice['id'])
+        event = self.service.reply(notice['conversation_id'], 'Thanks, keep watching.')
+        result = Agent(self.store, self.provider, ScriptedModel()).run(notice['conversation_id'], event['id'])
+        self.assertEqual(result['state'], 'waiting_for_opening')
+        self.assertNotIn('validate_user_details', [t['name'] for t in self.store.list('traces')])
+        self.assertEqual(len([m for m in self.store.list('messages') if m['direction']=='outbound']), 1)
+
+    def test_complete_user_gets_initial_watch_email_and_polling_continues(self):
+        self.payment()
+        watch = create_watch_and_prepare(self.service, dict(WATCH, vehicle_type='rv', vehicle_length=24,
+            preferences='Quiet site', client={'name':'Ada','email':self.user['email']}), user_id=self.user['id'])
+        self.assertNotIn('user_validation', watch)
+        messages = self.store.list('messages')
+        self.assertEqual(len(messages), 1)
+        notice = messages[0]
+        self.assertEqual(notice['to'], self.user['email'])
+        self.assertEqual(notice['status'], 'queued')
+        for value in ('watch', WATCH['location'], WATCH['start_date'], WATCH['end_date'], '2', 'rv', '24', 'Quiet site'):
+            self.assertIn(value, notice['body'])
+        self.assertNotIn('/profile', notice['body'])
+        self.assertEqual(self.store.list('conversations')[0]['state'], 'waiting_for_opening')
+        self.assertEqual(self.store.get('watches', watch['id'])['state'], 'active')
+        self.assertEqual(self.store.list('attempts'), [])
+        self.provider.expose(dict(location=WATCH['location'], start_date=WATCH['start_date'], end_date=WATCH['end_date'],
+            vehicle_types=['rv'], max_vehicle_length=30,
+            required_fields=['name','email','payment_reference']))
+        self.assertEqual(poll_and_notify(self.service), 1)
+        self.assertEqual(len(self.store.list('messages')), 2)
+
+    def test_initial_watch_email_survives_restart_and_event_replay(self):
+        self.payment()
+        self.watch()
+        self.assertEqual(len(self.store.list('messages')), 1)
+        notice = self.store.list('messages')[0]
+        event = next(e for e in self.store.events() if e['payload'].get('trigger') == 'watch_created')
+        restarted = Store(Path(self.tmp.name) / 'lab.sqlite')
+        service = Service(restarted, mail_transport=SimulatedMailTransport())
+        Agent(restarted, service.provider, ScriptedModel()).run(notice['conversation_id'], event['id'])
+        self.assertEqual(len(restarted.list('messages')), 1)
+        service.deliver(notice['id'])
+        self.assertEqual(restarted.get('messages', notice['id'])['status'], 'delivered')
 
     def test_missing_email_never_invents_a_recipient(self):
         self.user['email'] = ''
         self.store.put('accounts',self.user)
         watch = self.watch()
-        self.assertIn('email',watch['user_validation']['missing_fields'])
+        self.opening(watch)
+        validation = next(t for t in self.store.list('traces') if t['name']=='validate_user_details')
+        self.assertIn('email',validation['result']['missing_fields'])
         self.assertEqual(self.store.list('messages'), [])
 
     def test_deleted_watch_cancels_its_profile_reminder(self):
         watch = self.watch()
+        conversation = self.opening(watch)
         self.service.delete_watch(watch['id'])
-        reminder = self.store.list('messages')[0]
+        reminder = next(m for m in self.store.list('messages') if m['conversation_id']==conversation['id'])
         self.assertEqual(reminder['status'], 'cancelled')
         self.service.deliver(reminder['id'])
         self.assertEqual(self.store.get('messages',reminder['id'])['status'], 'cancelled')
 
     def test_delivery_preserves_the_model_authored_message_after_profile_changes(self):
-        self.watch()
-        reminder = self.store.list('messages')[0]
+        conversation = self.opening()
+        reminder = next(m for m in self.store.list('messages') if m['conversation_id']==conversation['id'])
         original=reminder['body']
         self.payment()
         self.service.deliver(reminder['id'])
@@ -139,8 +223,8 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(self.store.get('messages',reminder['id'])['body'],original)
 
     def test_queued_reminders_do_not_thread_different_watches_together(self):
-        self.watch()
-        self.watch()
+        self.opening()
+        self.opening()
         for reminder in self.store.list('messages'):
             self.service.deliver(reminder['id'])
         for reminder in self.store.list('messages'):

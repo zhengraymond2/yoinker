@@ -12,7 +12,7 @@ def validate_user_details(store, user_id, conn=None):
     profile. Only saved, owned payment records count; synthetic provider payment
     references do not. The result contains no contact or payment credentials.
     Callers exposing this helper must enforce ownership before calling it.
-    ``conn`` allows an atomic watch creation or pre-submission check.
+    ``conn`` allows an atomic pre-submission check.
     """
     user_id = clean_text(user_id, 'user_id', 512)
     if not user_id or any(ord(c) < 32 or ord(c) == 127 for c in user_id):

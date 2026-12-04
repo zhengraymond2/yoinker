@@ -1,6 +1,6 @@
 # Tool: validate_user_details
 
-Inspect saved registered-account readiness. This is a read-only evidence tool; it does not choose your business stage, send a profile reminder or grant booking permission. Use current readiness for registered watch setup and reservation-related replies/resumes. A prior creation-time check can become stale.
+Inspect saved registered-account readiness only after an opening is detected and runtime `offer` is present. A watch does not require complete customer information; do not call this tool or request missing fields during setup without an opening. This is a read-only evidence tool; it does not choose your business stage, send a profile reminder or grant booking permission. Recheck current readiness on reservation-related replies/resumes because saved details can change.
 
 ## Inputs
 
