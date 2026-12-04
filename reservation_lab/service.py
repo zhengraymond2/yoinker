@@ -107,6 +107,8 @@ class Service:
         ``offer_id``. Plain “book it” cannot grant authorization. Updated details
         invalidate earlier version-specific authorization unless renewed here.
         At least one outbound message in the conversation must be delivered.
+        After confirmed/uncertain submission, follow-up text is accepted read-only:
+        edits and authorization are ignored and flagged in the event payload.
         """
         conversation_id = clean_text(conversation_id, 'conversation_id', 128)
         text = clean_text(text, 'text', 5000)
@@ -122,8 +124,7 @@ class Service:
             if not conversation:
                 raise ValueError('Unknown conversation')
             watch = self.store.get('watches', conversation['watch_id'], conn)
-            if watch['state'] in {'confirmed', 'outcome_unknown', 'booking'}:
-                raise ValueError('This watch already has a confirmed or potentially submitted booking; reconcile its status first')
+            read_only = watch['state'] in {'confirmed', 'outcome_unknown', 'booking'}
             if not any(m['conversation_id'] == conversation_id and m['direction'] == 'outbound'
                        and m['status'] == 'delivered' for m in self.store.list('messages', conn)):
                 raise ValueError('A queued notification must be delivered before receiving a reply')
@@ -131,18 +132,21 @@ class Service:
                 raise ValueError('Authorization must select this conversation\'s exact offer_id')
             client = self.store.get('clients', conversation['client_id'], conn)
             details = dict(client['details'], **updates)
-            if details != client['details']:
+            if not read_only and details != client['details']:
                 client.update(details=details, version=client['version']+1)
                 self.store.put('clients', client, conn)
                 conversation['authorization'] = None
-            if authorize:
+            if authorize and not read_only:
                 conversation['authorization'] = {'offer_id': offer_id, 'client_version': client['version']}
             message = {'id': new_id(), 'conversation_id': conversation_id, 'direction': 'inbound',
-                       'body': text, 'status': 'received', 'created_at': self.store.clock()}
+                       'body': text, 'status': 'received', 'created_at': self.store.clock(),
+                       'read_only': read_only, 'ignored_changes': read_only and bool(updates or authorize)}
             self.store.put('messages', message, conn)
-            conversation['state'] = 'queued'
+            if not read_only:
+                conversation['state'] = 'queued'
             self.store.put('conversations', conversation, conn)
-            return self.store.event('agent_episode', {'conversation_id': conversation_id, 'message_id': message['id']},
+            return self.store.event('agent_episode', {'conversation_id': conversation_id, 'message_id': message['id'],
+                                     'read_only':read_only, 'ignored_changes':read_only and bool(updates or authorize)},
                                     'reply:'+message['id'], conn)
 
     def resume(self, conversation_id: str) -> dict:

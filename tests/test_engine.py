@@ -127,9 +127,10 @@ class EngineTests(unittest.TestCase):
         second = next(c for c in self.store.list('conversations') if c['offer_id']==other['id'])
         self.run_event(self.reply())
         self.delivered()
-        with self.assertRaises(ValueError):
-            self.service.reply(second['id'],'book this also',authorize=True,offer_id=other['id'])
+        event=self.service.reply(second['id'],'book this also',authorize=True,offer_id=other['id'])
+        self.assertEqual(Agent(self.store,self.provider,ScriptedModel()).run(second['id'],event['id'])['state'],'confirmed')
         self.assertEqual(len(self.provider.bookings()),1)
+        self.assertEqual(len(self.store.list('attempts')),1)
 
     def test_submitted_attempt_recovers_to_unknown_without_provider_call(self):
         event = self.reply()
@@ -242,3 +243,16 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(any(j['kind']=='deliver_message' and j['payload']['message_id']==queued[0]['id'] for j in self.store.jobs()))
         self.assertEqual(self.run_event(event)['id'],episode['id'])
         self.assertEqual(len([m for m in self.store.list('messages') if m['status']=='queued']),1)
+
+    def test_terminal_followup_is_read_only_and_does_not_duplicate(self):
+        self.run_event(self.reply())
+        self.delivered()
+        before=self.store.get('clients',self.watch['client_id'])
+        event=self.service.reply(self.conversation['id'],'Did you book it?',{'group_size':10},authorize=True,offer_id=self.offer['id'])
+        self.assertEqual(self.store.get('conversations',self.conversation['id'])['state'],'confirmed')
+        self.assertEqual(self.store.get('clients',self.watch['client_id']),before)
+        self.assertTrue(event['payload']['read_only'])
+        self.assertTrue(event['payload']['ignored_changes'])
+        self.assertEqual(self.run_event(event)['state'],'confirmed')
+        self.assertEqual(len(self.provider.bookings()),1)
+        self.assertEqual(len(self.store.list('attempts')),1)
