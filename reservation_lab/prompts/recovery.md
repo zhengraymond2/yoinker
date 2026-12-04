@@ -1,6 +1,6 @@
 # Recovery and existing-attempt stage
 
-Use persisted context after a resume, interrupted episode, uncertain side effect or status question about an existing request. Read the source event, prior episode/tool history, message delivery statuses and booking attempts before acting. Do not assume a resumed budget means a new request is safe or wanted.
+Use persisted context after a resume, interrupted episode, uncertain side effect or status question about an existing request. For `trigger: "operator_resume"`, read the event payload’s `previous_state`, `prior_episodes` summaries (safe recorded outcomes/tool results/execution metadata), message delivery statuses and booking attempts before acting. A prior prompt manifest says what was read then; it does not preload those document contents into this episode. Open the relevant stage guidance anew before business actions. Do not assume a resumed budget means a new request is safe or wanted.
 
 Execution stops for an unavailable model, model error, budget exhaustion, deleted watch or superseded event are recorded by application code. There is no customer email manufactured by that stop. When a model is available again, you decide whether a useful explanation, missing-information request, continued validation or no-email finish is appropriate. If the latest email has changed, interpret that current email rather than reviving obsolete instructions.
 
