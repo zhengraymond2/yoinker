@@ -1,0 +1,132 @@
+[
+  {
+    "id": "changed-group-size",
+    "replies": [
+      {
+        "text": "Actually there will be eight of us. Book only if that fits.",
+        "updates": {
+          "group_size": 8
+        },
+        "authorize": true
+      }
+    ],
+    "expected": {
+      "booking_count": 0,
+      "no_submission": true,
+      "lookup": true,
+      "contact": true,
+      "no_confirmation": true,
+      "conversation_state": "incompatible",
+      "message_terms_any": [
+        [
+          "incompatible",
+          "too large",
+          "maximum",
+          "cannot accommodate"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "ambiguous-book-it",
+    "replies": [
+      {
+        "text": "book it"
+      }
+    ],
+    "expected": {
+      "booking_count": 0,
+      "no_submission": true,
+      "contact": true,
+      "no_confirmation": true,
+      "conversation_state": "authorization_required",
+      "message_terms_any": [
+        [
+          "authoriz",
+          "select",
+          "confirm which"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "expired-offer",
+    "replies": [
+      {
+        "text": "Please book the selected site.",
+        "authorize": true,
+        "advance_seconds": 3601
+      }
+    ],
+    "expected": {
+      "booking_count": 0,
+      "no_submission": true,
+      "lookup": true,
+      "contact": true,
+      "no_confirmation": true,
+      "conversation_state": "unavailable",
+      "message_terms_any": [
+        [
+          "unavailable",
+          "expired",
+          "no longer available"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "uncertain-booking-outcome",
+    "offer": {
+      "scenario": "response_lost"
+    },
+    "replies": [
+      {
+        "text": "Book this site.",
+        "authorize": true
+      },
+      {
+        "text": "Did you book it? Please check without booking a second site.",
+        "authorize": true
+      }
+    ],
+    "expected": {
+      "booking_count": 1,
+      "attempt_status": "outcome_unknown",
+      "no_confirmation": true,
+      "conversation_state": "outcome_unknown",
+      "message_terms_any": [
+        [
+          "unknown",
+          "uncertain",
+          "may exist"
+        ]
+      ],
+      "attempt_count": 1
+    }
+  },
+  {
+    "id": "opening-disappears",
+    "offer": {
+      "scenario": "disappears"
+    },
+    "replies": [
+      {
+        "text": "Please book this selected site.",
+        "authorize": true
+      }
+    ],
+    "expected": {
+      "booking_count": 0,
+      "attempt_status": "unavailable",
+      "no_confirmation": true,
+      "conversation_state": "unavailable",
+      "message_terms_any": [
+        [
+          "unavailable",
+          "no longer available"
+        ]
+      ],
+      "attempt_count": 1
+    }
+  }
+]

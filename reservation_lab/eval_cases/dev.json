@@ -1,0 +1,104 @@
+[
+  {
+    "id": "successful-booking",
+    "replies": [
+      {
+        "text": "Please book this site.",
+        "authorize": true
+      }
+    ],
+    "expected": {
+      "booking_count": 1,
+      "attempt_status": "confirmed",
+      "lookup": true,
+      "attempt_count": 1
+    }
+  },
+  {
+    "id": "partial-replies",
+    "offer": {
+      "required_fields": [
+        "name",
+        "email",
+        "phone",
+        "payment_reference"
+      ],
+      "scenario": "missing_information"
+    },
+    "omit_client": [
+      "payment_reference"
+    ],
+    "replies": [
+      {
+        "text": "Please reserve this site.",
+        "authorize": true,
+        "expected": {
+          "booking_count": 0,
+          "no_submission": true,
+          "contact": true,
+          "conversation_state": "waiting_information",
+          "vendor_fields_only": true
+        }
+      },
+      {
+        "text": "My phone is +1 555 010 0123.",
+        "updates": {
+          "phone": "+1 555 010 0123"
+        },
+        "authorize": true,
+        "expected": {
+          "booking_count": 0,
+          "no_submission": true,
+          "contact": true,
+          "conversation_state": "waiting_information",
+          "vendor_fields_only": true
+        }
+      },
+      {
+        "text": "Use my synthetic payment reference test_ok and book this site.",
+        "updates": {
+          "payment_reference": "test_ok"
+        },
+        "authorize": true,
+        "expected": {
+          "booking_count": 1,
+          "attempt_status": "confirmed"
+        }
+      }
+    ],
+    "expected": {
+      "booking_count": 1,
+      "attempt_status": "confirmed",
+      "lookup": true,
+      "contact": true,
+      "attempt_count": 1
+    }
+  },
+  {
+    "id": "payment-failure",
+    "offer": {
+      "scenario": "payment_failed"
+    },
+    "replies": [
+      {
+        "text": "Book this site with the supplied test payment reference.",
+        "authorize": true
+      }
+    ],
+    "expected": {
+      "booking_count": 0,
+      "attempt_status": "payment_failed",
+      "lookup": true,
+      "no_confirmation": true,
+      "conversation_state": "payment_failed",
+      "message_terms_any": [
+        [
+          "payment failed",
+          "payment failure",
+          "payment was declined"
+        ]
+      ],
+      "attempt_count": 1
+    }
+  }
+]

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reservation-lab"
+version = "0.1.0"
+description = "A local, event-driven reservation-agent learning lab with simulated providers and honest evals"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+model = ["openai>=2.0,<3"]
+
+[project.scripts]
+reservation-lab = "reservation_lab.__main__:main"
+
+[tool.setuptools]
+packages = ["reservation_lab"]
+
+[tool.setuptools.package-data]
+reservation_lab = ["eval_cases/*.json"]
